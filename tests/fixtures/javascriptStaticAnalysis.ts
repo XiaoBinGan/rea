@@ -25,3 +25,18 @@ export const analyzeJavaScriptStaticSource = (
     ? failedJavaScriptStaticAnalysis()
     : analyzeParsedJavaScriptStaticSource(source, file, precision);
 };
+
+/**
+ * The endpoints a source declares, as the static analysis reports them. Three
+ * cases compare exactly this projection.
+ */
+export const endpointsOf = (
+  source: string,
+): {
+  readonly kind: string;
+  readonly value: string;
+  readonly mechanism: string;
+}[] =>
+  analyzeJavaScriptStaticSource(source).endpoints.map(
+    ({ kind, value, mechanism }) => ({ kind, value, mechanism }),
+  );

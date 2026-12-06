@@ -1,11 +1,11 @@
 import { describe, expect, it } from "vitest";
 
-import { analyzeJavaScriptStaticSource } from "../../../tests/fixtures/javascriptStaticAnalysis.js";
+import {
+  analyzeJavaScriptStaticSource,
+  endpointsOf,
+} from "../../../tests/fixtures/javascriptStaticAnalysis.js";
 
-const endpoints = (source: string) =>
-  analyzeJavaScriptStaticSource(source).endpoints.map(
-    ({ kind, value, mechanism }) => ({ kind, value, mechanism }),
-  );
+const endpoints = endpointsOf;
 
 describe("server-sent event endpoints", () => {
   it("reports EventSource URLs like WebSocket URLs", () => {

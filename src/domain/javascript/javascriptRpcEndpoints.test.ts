@@ -1,12 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { runInNewContext } from "node:vm";
 
-import { analyzeJavaScriptStaticSource } from "../../../tests/fixtures/javascriptStaticAnalysis.js";
+import {
+  analyzeJavaScriptStaticSource,
+  endpointsOf,
+} from "../../../tests/fixtures/javascriptStaticAnalysis.js";
 
-const endpoints = (source: string) =>
-  analyzeJavaScriptStaticSource(source).endpoints.map(
-    ({ kind, value, mechanism }) => ({ kind, value, mechanism }),
-  );
+const endpoints = endpointsOf;
 
 const rpcEndpoints = (source: string) =>
   endpoints(source).filter(
