@@ -1,3 +1,4 @@
+import { concatBytes } from "../../../tests/fixtures/bufferConcat.js";
 import { writeElfFixturePrefix } from "./ElfHeader.fixture.js";
 import { write16, write32, writeWord } from "../BinaryInteger.fixture.js";
 
@@ -13,7 +14,7 @@ export const elfHash = (name: string): number => {
   return h;
 };
 
-const concat = (...parts: readonly Buffer[]): Buffer => Buffer.concat(parts);
+const concat = concatBytes;
 
 export interface ElfDependencyImportSpec {
   readonly name: string;
