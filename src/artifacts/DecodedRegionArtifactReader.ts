@@ -15,6 +15,7 @@ import {
   artifactReaderLimitFailure,
   malformedArtifact,
   truncatedArtifact,
+  truncatedArtifactFor,
   unsupportedArtifact,
   copyArtifactEntry,
   assertProducedEntry,
@@ -316,9 +317,8 @@ export class DecodedRegionArtifactReader<Image> implements ArtifactReader {
           `${label} is malformed: ${failure.message}`,
         );
       case "truncated":
-        return truncatedArtifact(
-          this.format,
-          `${label} is truncated: ${failure.message}`,
+        return truncatedArtifactFor(this.format, label)(
+          failure.message,
           failure.extent ?? {},
         );
       case "unsupported":
