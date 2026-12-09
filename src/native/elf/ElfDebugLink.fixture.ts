@@ -1,10 +1,11 @@
+import { concatBytes } from "../../../tests/fixtures/bufferConcat.js";
 import {
   elfSectionTableFixture,
   type ElfFixtureSection,
 } from "./ElfSectionTable.fixture.js";
 import { gnuBuildIdNote } from "./ElfNotes.fixture.js";
 
-const concat = (...parts: readonly Buffer[]): Buffer => Buffer.concat(parts);
+const concat = concatBytes;
 
 /** 20-byte GNU build-id used by the synthetic debug-link images. */
 export const FIXTURE_BUILD_ID_HEX = "0123456789abcdef0123456789abcdef01234567";
