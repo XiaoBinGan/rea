@@ -1,3 +1,4 @@
+import { concatBytes } from "../../../tests/fixtures/bufferConcat.js";
 import { writeElfFixturePrefix } from "../elf/ElfHeader.fixture.js";
 import {
   write16,
@@ -9,7 +10,7 @@ import {
 import { deflateSync, zstdCompressSync } from "node:zlib";
 import { MAX_DWARF_DECOMPRESSED_SECTION_BYTES } from "../../domain/native/dwarfUnits.js";
 
-const concat = (...parts: Buffer[]): Buffer => Buffer.concat(parts);
+const concat = concatBytes;
 
 /** Unsigned LEB128. Values stay inside the ten-byte DWARF cap. */
 export const uleb = (value: number): Buffer => {
