@@ -1,3 +1,4 @@
+import { hexLiteral } from "../../domain/hexLiteral.js";
 import { setImmediate } from "node:timers/promises";
 
 import { LC } from "../../domain/apple/machoLoadCommandCodes.js";
@@ -57,7 +58,7 @@ const VM_PROT_EXECUTE = 4;
 const MH_OBJECT = 1;
 const NO_ISSUES: MachoFunctionStart["issues"] = Object.freeze([]) as never;
 
-const hex = (value: bigint): string => `0x${value.toString(16)}`;
+const hex = hexLiteral;
 
 /** File range of the __LINKEDIT segment within the selected slice. */
 interface LinkeditRange {
