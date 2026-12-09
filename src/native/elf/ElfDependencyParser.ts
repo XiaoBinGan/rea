@@ -1,3 +1,4 @@
+import { hexLiteral } from "../../domain/hexLiteral.js";
 import { keyedBy, uniqueKeyed } from "../../domain/keyedCollection.js";
 import { decodeLimit, ParseFailureError } from "../../domain/parseFailure.js";
 import { errorMessage } from "../../kernel/errorMessage.js";
@@ -165,7 +166,7 @@ interface SectionFacts {
   readonly entrySize: number;
 }
 
-const hex = (value: number | bigint): string => `0x${value.toString(16)}`;
+const hex = hexLiteral;
 
 const asNumber = (value: bigint, label: string): number => {
   if (value > BigInt(Number.MAX_SAFE_INTEGER))
