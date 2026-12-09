@@ -3,6 +3,7 @@ import { BinaryReader } from "../binaryContainer.js";
 import {
   malformedInput,
   truncatedInput,
+  truncatedInputFor,
   type ParseFailureError,
 } from "../parseFailure.js";
 import { err, ok, type Result } from "../result.js";
@@ -221,9 +222,8 @@ export const parseMcubootHeader = (
 ): Result<McubootHeaderFields, McubootParseError> => {
   if (bytes.length < MCUBOOT_HEADER_MIN_BYTES)
     return err(
-      truncatedInput(
-        "mcuboot",
-        `MCUboot header is truncated: ${String(bytes.length)} bytes, expected at least ${String(MCUBOOT_HEADER_MIN_BYTES)}`,
+      truncatedInputFor("mcuboot", "MCUboot header")(
+        `${String(bytes.length)} bytes, expected at least ${String(MCUBOOT_HEADER_MIN_BYTES)}`,
         {
           offset: 0,
           field: "image_header",
