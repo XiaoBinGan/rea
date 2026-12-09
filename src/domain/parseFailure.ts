@@ -94,6 +94,22 @@ export const malformedInput = (
 ): ParseFailureError<"malformed"> =>
   failureWith({ kind: "malformed", format, detail, ...at }, cause);
 
+/**
+ * Bind the sentence a format's own rules break to the label the reader names.
+ * A reader whose only difference per call site is the format id and that label
+ * shares this instead of restating the text.
+ */
+export const malformedInputFor =
+  (
+    format: string,
+    label: string,
+  ): ((
+    detail: string,
+    site?: ParseFailureSite,
+  ) => ParseFailureError<"malformed">) =>
+  (detail, site) =>
+    malformedInput(format, `${label} is malformed: ${detail}`, site);
+
 /** A declared structure starts in the bytes but ends past them. */
 export const truncatedInput = (
   format: string,
