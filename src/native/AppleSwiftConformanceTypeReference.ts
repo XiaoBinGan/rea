@@ -1,3 +1,4 @@
+import { hexLiteral } from "../domain/hexLiteral.js";
 import { malformedInput } from "../domain/parseFailure.js";
 import {
   createSwiftContextReader,
@@ -11,7 +12,7 @@ import type {
 } from "./AppleSwiftDispatchFacets.js";
 import { expectedAppleMetadataReadFailure } from "./AppleMetadataReadFailure.js";
 
-const hex = (value: bigint) => `0x${value.toString(16)}`;
+const hex = hexLiteral;
 
 export const swiftImportBinding = (
   requestedAddress: bigint,
