@@ -9,6 +9,7 @@ import {
   captureParseFailure,
   decodeLimit,
   malformedInput,
+  malformedInputFor,
   truncatedInput,
   unsupportedInput,
   type LimitRef,
@@ -143,7 +144,7 @@ export const iso9660Malformed = (
   offset: number,
   field: string,
 ): ParseFailureError<"malformed"> =>
-  malformedInput(ISO9660_FORMAT, `ISO 9660 image is malformed: ${detail}`, {
+  malformedInputFor(ISO9660_FORMAT, "ISO 9660 image")(detail, {
     offset,
     field,
   });
