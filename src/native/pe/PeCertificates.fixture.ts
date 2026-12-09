@@ -1,4 +1,5 @@
-const concat = (...parts: Buffer[]): Buffer => Buffer.concat(parts);
+import { concatBytes } from "../../../tests/fixtures/bufferConcat.js";
+const concat = concatBytes;
 
 const encodeLength = (length: number): Buffer => {
   if (length < 0x80) return Buffer.from([length]);
