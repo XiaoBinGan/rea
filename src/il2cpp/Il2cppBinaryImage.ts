@@ -1,3 +1,4 @@
+import { hexLiteral } from "../domain/hexLiteral.js";
 import { parseFailureFromCause } from "../domain/parseFailure.js";
 import { binaryMetadataArchitecture } from "../domain/binaryMetadataArchitecture.js";
 import {
@@ -283,7 +284,7 @@ export const readUInt32 = (
 };
 
 /** Exact lowercase hexadecimal form of an address in reports and issues. */
-export const hexAddress = (value: bigint) => `0x${value.toString(16)}`;
+export const hexAddress = hexLiteral;
 
 export const isMapped = (image: NativeImage, address: bigint, size: number) => {
   try {
