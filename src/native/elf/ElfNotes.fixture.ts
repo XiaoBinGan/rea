@@ -1,3 +1,4 @@
+import { concatBytes } from "../../../tests/fixtures/bufferConcat.js";
 import { writeElfFixturePrefix } from "./ElfHeader.fixture.js";
 import { write16, write32, writeWord } from "../BinaryInteger.fixture.js";
 import { deflateSync, zstdCompressSync } from "node:zlib";
@@ -7,7 +8,7 @@ import {
   notePadding,
 } from "../../domain/elfRecords.fixture.js";
 
-const concat = (...parts: Buffer[]): Buffer => Buffer.concat(parts);
+const concat = concatBytes;
 
 export { elfNote } from "../../domain/elfRecords.fixture.js";
 
