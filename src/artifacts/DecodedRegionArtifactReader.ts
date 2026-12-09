@@ -14,6 +14,7 @@ import {
   readArtifactFileChunks,
   artifactReaderLimitFailure,
   malformedArtifact,
+  malformedArtifactFor,
   truncatedArtifact,
   unsupportedArtifact,
   copyArtifactEntry,
@@ -311,10 +312,7 @@ export class DecodedRegionArtifactReader<Image> implements ArtifactReader {
     const label = this.#decoding.label;
     switch (failure.kind) {
       case "malformed":
-        return malformedArtifact(
-          this.format,
-          `${label} is malformed: ${failure.message}`,
-        );
+        return malformedArtifactFor(this.format, label)(failure.message);
       case "truncated":
         return truncatedArtifact(
           this.format,
