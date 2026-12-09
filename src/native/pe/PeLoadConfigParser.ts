@@ -1,3 +1,4 @@
+import { hexLiteral } from "../../domain/hexLiteral.js";
 import {
   fitsPeRvaSpan as fitsRva,
   appendPeConsumedSpan as consume,
@@ -68,7 +69,7 @@ const optionalFileOffset = (lookup: () => number): number | null => {
 export const PE_LOAD_CONFIG_LIMITS = ["callbacks"] as const;
 export type PeLoadConfigLimit = (typeof PE_LOAD_CONFIG_LIMITS)[number];
 
-const hex = (value: bigint | number): string => `0x${value.toString(16)}`;
+const hex = hexLiteral;
 
 type DirectorySpan = PeLoadConfigTls["directory"];
 
