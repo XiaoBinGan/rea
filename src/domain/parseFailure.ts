@@ -110,6 +110,21 @@ export const malformedInputFor =
   (detail, site) =>
     malformedInput(format, `${label} is malformed: ${detail}`, site);
 
+/**
+ * Bind the sentence for a structure that ends past the bytes it declares to the
+ * label the reader names, matching the malformed sibling above.
+ */
+export const truncatedInputFor =
+  (
+    format: string,
+    label: string,
+  ): ((
+    detail: string,
+    site?: ParseFailureSite & { readonly extent?: TruncatedExtent },
+  ) => ParseFailureError<"truncated">) =>
+  (detail, site) =>
+    truncatedInput(format, `${label} is truncated: ${detail}`, site);
+
 /** A declared structure starts in the bytes but ends past them. */
 export const truncatedInput = (
   format: string,
