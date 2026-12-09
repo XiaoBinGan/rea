@@ -1,3 +1,4 @@
+import { hexLiteral } from "../../domain/hexLiteral.js";
 import { setImmediate } from "node:timers/promises";
 
 import {
@@ -61,7 +62,7 @@ const ISSUES = [
 const issueBit = (issue: (typeof ISSUES)[number]): number =>
   1 << ISSUES.indexOf(issue);
 
-const hex = (value: number | bigint): string => `0x${value.toString(16)}`;
+const hex = hexLiteral;
 
 /** Bounded windowed reads, so per-entry unwind headers do not issue one read each. */
 const windowedReader = (handle: StableArtifactHandle) => {
