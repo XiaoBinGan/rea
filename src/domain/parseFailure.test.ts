@@ -6,7 +6,9 @@ import {
   hostRangeErrorKind,
   isHostLimitFailure,
   malformedInput,
+  malformedInputFor,
   parseFailureFromCause,
+  truncatedInputFor,
 } from "./parseFailure.js";
 
 const thrown = (run: () => unknown): unknown => {
@@ -73,5 +75,28 @@ it.each([stackOverflow, inflatePastBound, new RangeError("Truncated header")])(
   "leaves a host failure or an unclassified RangeError to the caller (%s)",
   (cause) => {
     expect(parseFailureFromCause(cause)).toBeUndefined();
+  },
+);
+
+it.each([
+  [
+    "malformed",
+    malformedInputFor("iso9660", "ISO 9660 image"),
+    "ISO 9660 image is malformed: ",
+  ],
+  [
+    "truncated",
+    truncatedInputFor("mcuboot", "MCUboot header"),
+    "MCUboot header is truncated: ",
+  ],
+] as const)(
+  "names the label once in the %s sentence the builder writes",
+  (_kind, build, prefix) => {
+    const failure = build("detail", { offset: 4, field: "f" });
+    expect(failure.failure).toMatchObject({
+      detail: `${prefix}detail`,
+      offset: 4,
+      field: "f",
+    });
   },
 );
