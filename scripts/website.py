@@ -409,6 +409,8 @@ class HeadTitleParser(HTMLParser):
                 self._templates.pop()
             return
         self._elements.end(tag)
+        if tag in ("body", "html") and not self.body_started:
+            self._start_body()
         if tag == "body" and self.body_end_position is None:
             self.body_end_position = self.getpos()
         if tag == "html" and self.html_end_position is None:
@@ -714,7 +716,7 @@ def main():
             refresh_contributors(root)
         elif args.command == "check":
             sync_pages(root, check=True)
-            for name in ("prepare-website.py", "verify-website.py", "test-website.py", "test-website-agents.py", "test-website-files.py", "test-website-head.py", "test-website-links.py"):
+            for name in ("prepare-website.py", "verify-website.py", "test-website.py", "test-website-agents.py", "test-website-files.py", "test-website-head.py", "test-website-body-end.py", "test-website-links.py"):
                 run_script(root, name)
             subprocess.run(
                 [
