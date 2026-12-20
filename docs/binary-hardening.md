@@ -75,3 +75,10 @@ both report `0x3` yield `enabled`.
 65,536) bounds ELF dynamic/symbol tables and Mach-O `LC_SYMTAB` symbol scans; a
 dynamic table over `max_table_entries` fails the ELF report with structured
 `details.limit` naming the required entry count.
+
+The ELF header, section table, and `PT_DYNAMIC` table are also admitted
+against `max_structure_bytes` (`--max-structure-bytes`, 64 bytes to 512 MiB,
+default 16 MiB). A larger structure returns `resource_constraint` with
+`details.limit.parameter` `max_structure_bytes`, its effective value and the
+required byte count, independently of the file-read allowance and entry
+count. Retry with a larger value on the next call.
