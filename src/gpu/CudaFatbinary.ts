@@ -23,8 +23,19 @@ export async function* readCudaFatbinary(
       base,
       Math.min(CUDA_FATBINARY_HEADER_BYTES, source.size - base),
     );
-    if (!matchesMagic(headerBytes, CUDA_FATBINARY_MAGIC))
+    if (!matchesMagic(headerBytes, CUDA_FATBINARY_MAGIC)) {
+      if (
+        headerBytes.length < CUDA_FATBINARY_MAGIC.length &&
+        CUDA_FATBINARY_MAGIC.subarray(0, headerBytes.length).equals(headerBytes)
+      )
+        rejectTruncatedGpuRange("CUDA fatbinary header is truncated", {
+          format: CUDA_FATBIN_FORMAT,
+          offset: base,
+          availableBytes: headerBytes.length,
+          requiredBytes: CUDA_FATBINARY_HEADER_BYTES,
+        });
       rejectGpu("Unexpected bytes between CUDA fatbinary records");
+    }
     if (headerBytes.length < CUDA_FATBINARY_HEADER_BYTES)
       rejectTruncatedGpuRange("CUDA fatbinary header is truncated", {
         format: CUDA_FATBIN_FORMAT,

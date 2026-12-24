@@ -145,8 +145,8 @@ const CONTAINER_MAGICS = [
   },
 ] as const;
 
-const cutContainerMagic = (prefix: Buffer, sourceBytes: number) =>
-  prefix.length === 0 || prefix.length !== sourceBytes
+const cutContainerMagic = (prefix: Buffer, remainingBytes: number) =>
+  prefix.length === 0 || prefix.length !== remainingBytes
     ? undefined
     : CONTAINER_MAGICS.find(
         ({ magic }) =>
@@ -976,8 +976,17 @@ export class GpuInventory {
         base = await nextGpuContainerOffset(source, directory.end, this.signal);
         continue;
       }
-      if (!prefix.subarray(0, CCOB_MAGIC.length).equals(CCOB_MAGIC))
+      if (!prefix.subarray(0, CCOB_MAGIC.length).equals(CCOB_MAGIC)) {
+        const cut = cutContainerMagic(prefix, source.size - base);
+        if (cut !== undefined)
+          rejectTruncatedGpuRange(`${cut.label} header is truncated`, {
+            format: cut.format,
+            offset: base,
+            availableBytes: prefix.length,
+            requiredBytes: cut.headerBytes,
+          });
         rejectGpu("Unexpected bytes between Clang offload bundles");
+      }
       const header = readCcobHeader(prefix, source.size - base, base),
         { width, decoded: declaredDecodedSize, hash, version, method } = header;
       let total = header.total;

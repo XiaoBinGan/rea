@@ -1852,6 +1852,59 @@ it.each(cutGpuMagics)(
   },
 );
 
+it("reports a cut container magic after a GPU container as truncated and keeps diverging magic malformed", async () => {
+  const cases = [
+    [hipFixture(), Buffer.from("CCOB"), 3, "CCOB", "hip-bundle", 20],
+    [
+      hipFixture(),
+      Buffer.from("__CLANG_OFFLOAD_BUNDLE__"),
+      8,
+      "Clang offload bundle",
+      "hip-bundle",
+      32,
+    ],
+    [
+      cudaFixture("none"),
+      cudaFixture().subarray(0, 4),
+      2,
+      "CUDA fatbinary",
+      "cuda-fatbin",
+      16,
+    ],
+  ] as const;
+  for (const [container, magic, size, label, format, requiredBytes] of cases) {
+    const cut = await inspect(
+      Buffer.concat([container, magic.subarray(0, size)]),
+      {
+        analysis: "inventory",
+      },
+    );
+    expect(cut).toMatchObject({
+      ok: false,
+      error: {
+        _tag: "AnalysisTargetFailureError",
+        failure: {
+          kind: "truncated",
+          format,
+          detail: `${label} header is truncated`,
+          offset: container.length,
+          field: "header",
+          extent: { availableBytes: size, requiredBytes },
+        },
+      },
+    });
+    const diverged = Buffer.from(magic);
+    diverged[diverged.length - 1] = diverged[diverged.length - 1]! ^ 0xff;
+    const malformed = await inspect(Buffer.concat([container, diverged]), {
+      analysis: "inventory",
+    });
+    expect(malformed).toMatchObject({
+      ok: false,
+      error: { failure: { kind: "malformed" } },
+    });
+  }
+});
+
 it("preserves standalone PTX BOM and trailing NUL bytes in the retained text artifact", async () => {
   const bytes = Buffer.from("\uFEFF" + ptxFixture + "\0");
   const result = await inspectSuccessfully(bytes);
