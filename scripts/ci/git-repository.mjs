@@ -94,7 +94,7 @@ export const gitRepository = (cwd = process.cwd()) => {
       if (!paths.length) return new Map();
       const objects = new Map();
       const smallSnapshot =
-        paths.length <= 32 && /^[0-9a-f]{40}$/iu.test(revision);
+        paths.length <= 128 && /^[0-9a-f]{40}$/iu.test(revision);
       if (!smallSnapshot) {
         const tree = execFileSync("git", ["ls-tree", "-rz", revision], {
           cwd,
