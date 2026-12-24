@@ -3563,3 +3563,43 @@ it("requests full typed lint when changed paths exceed the CI output budget", ()
     typedLintFiles: null,
   });
 });
+
+it("reuses the checked-out listing and selected test sources in one plan", () => {
+  const testPath = "tests/boundary/filesystem/selectedSource.test.ts";
+  const listings: string[] = [];
+  const reads: string[] = [];
+  const plan = planChanges(
+    {
+      event: "pull_request",
+      full: false,
+      skipFull: false,
+      base: PATH_BASE,
+      head: PATH_HEAD,
+    },
+    {
+      mergeBase: () => PATH_BASE,
+      isAncestor: () => true,
+      changedFiles: () => [testPath],
+      readFile: () => {
+        throw new Error("plan must use batched test reads");
+      },
+      listFiles: (revision) => {
+        listings.push(revision);
+        return [testPath];
+      },
+      readFiles: (revision, paths) => {
+        for (const path of paths) reads.push(`${revision}:${path}`);
+        return new Map(paths.map((path) => [path, ""]));
+      },
+    },
+  );
+  expect(plan.testSelection).toMatchObject({
+    mode: "selected",
+    files: [testPath],
+  });
+  expect(listings).toEqual(["HEAD"]);
+  expect(reads.toSorted()).toEqual([
+    `${PATH_HEAD}:${testPath}`,
+    `HEAD:${testPath}`,
+  ]);
+});

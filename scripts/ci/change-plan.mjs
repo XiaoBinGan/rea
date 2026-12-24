@@ -146,13 +146,13 @@ const selectTypedLintFiles = (files, listCheckedOutFiles) => {
     : null;
 };
 
-const readChangedTests = (repository, head, files) => {
+const readChangedTests = (listCheckedOutFiles, readFiles, head, files) => {
   const changedTests = files.filter((file) =>
     /^(src|tests)\/.*\.test\.ts$/u.test(file),
   );
   if (changedTests.length === 0) return new Map();
-  const present = new Set(repository.listFiles(head, []));
-  return repository.readFiles(
+  const present = new Set(listCheckedOutFiles());
+  return readFiles(
     head,
     changedTests.filter((file) => present.has(file)),
   );
@@ -182,6 +182,23 @@ const owningLanes = (file, namedOnly = false) =>
 export function planChanges(request, repository) {
   const selected = Object.fromEntries(flags.map((flag) => [flag, false]));
   const reasons = [];
+  let checkedOutFiles;
+  const listCheckedOutFiles = () =>
+    (checkedOutFiles ??= repository.listFiles("HEAD", []));
+  const cachedSources = new Map();
+  const readFiles = (revision, paths) => {
+    const key = (path) => `${revision}\0${path}`;
+    const missing = paths.filter((path) => !cachedSources.has(key(path)));
+    if (missing.length)
+      for (const [path, source] of repository.readFiles(revision, missing))
+        cachedSources.set(key(path), source);
+    const loaded = new Map();
+    for (const path of paths) {
+      const source = cachedSources.get(key(path));
+      if (source !== undefined) loaded.set(path, source);
+    }
+    return loaded;
+  };
   const selectAll = (reason) => {
     for (const flag of flags) selected[flag] = true;
     reasons.push(reason);
@@ -474,7 +491,12 @@ export function planChanges(request, repository) {
         reasons.push("Verified standalone TypeScript comment removals");
       else for (const file of files) classifyFile(file, base, head);
       if (!commentsOnly && (!selected.apple || !selected.package))
-        changedTests = readChangedTests(repository, head, files);
+        changedTests = readChangedTests(
+          listCheckedOutFiles,
+          readFiles,
+          head,
+          files,
+        );
     }
     if (event === "schedule") selected.code = true;
   }
@@ -494,9 +516,6 @@ export function planChanges(request, repository) {
         ]
       : [linux],
   };
-  let checkedOutFiles;
-  const listCheckedOutFiles = () =>
-    (checkedOutFiles ??= repository.listFiles("HEAD", []));
   const testSelection = planTestSelection({
     files,
     event,
@@ -504,14 +523,15 @@ export function planChanges(request, repository) {
     code: selected.code,
     snapshot: {
       list: listCheckedOutFiles,
-      read: (paths) => repository.readFiles("HEAD", paths),
+      read: (paths) => readFiles("HEAD", paths),
     },
   });
   const selectedSources =
     testSelection.mode === "selected" && (!selected.apple || !selected.package)
-      ? repository.readFiles("HEAD", testSelection.files)
+      ? readFiles("HEAD", testSelection.files)
       : new Map();
   const candidateSources = [...changedTests, ...selectedSources];
+  cachedSources.clear();
   const appleCandidates = selected.apple
     ? []
     : gatedTestCandidates(candidateSources, mayGateTestToDarwin);
