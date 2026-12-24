@@ -22,6 +22,26 @@ export const gitRepository = (cwd = process.cwd()) => {
   const maxBuffer = 512 * 1024 * 1024;
   const git = (...args) =>
     execFileSync("git", args, { cwd, encoding: "utf8" }).trimEnd();
+  const trees = new Map();
+  const treeObjects = (revision) => {
+    let objects = trees.get(revision);
+    if (objects === undefined) {
+      const tree = execFileSync("git", ["ls-tree", "-rz", revision], {
+        cwd,
+        encoding: "utf8",
+        maxBuffer,
+      });
+      objects = new Map();
+      for (const entry of tree.split("\0")) {
+        if (!entry || entry.includes("\uFFFD")) continue;
+        const tab = entry.indexOf("\t");
+        const [, , oid] = entry.slice(0, tab).split(" ");
+        objects.set(entry.slice(tab + 1), oid);
+      }
+      trees.set(revision, objects);
+    }
+    return objects;
+  };
   const readBlobs = (revision, paths, requests, limit = maxBuffer) => {
     if (!paths.length) return new Map();
     const output = execFileSync(
@@ -92,24 +112,11 @@ export const gitRepository = (cwd = process.cwd()) => {
       readBlobs("diff", ids, ids, staged ? maxBuffer * 2 : maxBuffer),
     readFiles: (revision, paths) => {
       if (!paths.length) return new Map();
-      const objects = new Map();
       const smallSnapshot =
-        paths.length <= 32 && /^[0-9a-f]{40}$/iu.test(revision);
-      if (!smallSnapshot) {
-        const tree = execFileSync("git", ["ls-tree", "-rz", revision], {
-          cwd,
-          encoding: "utf8",
-          maxBuffer,
-        });
-        for (const entry of tree.split("\0")) {
-          if (!entry || entry.includes("\uFFFD")) continue;
-          const tab = entry.indexOf("\t");
-          const [, , oid] = entry.slice(0, tab).split(" ");
-          objects.set(entry.slice(tab + 1), oid);
-        }
-      }
+        paths.length <= 32 && /^(?:[0-9a-f]{40}|HEAD)$/iu.test(revision);
+      const objects = smallSnapshot ? undefined : treeObjects(revision);
       const requests = paths.map(
-        (path) => objects.get(path) ?? `${revision}:${path}`,
+        (path) => objects?.get(path) ?? `${revision}:${path}`,
       );
       return readBlobs(revision, paths, requests);
     },
