@@ -21,6 +21,22 @@ it("rejects a late file result before the deadline timer gets a turn", async () 
   }
 });
 
+it("interrupts a late file failure after the deadline expires", async () => {
+  const now = vi.spyOn(performance, "now").mockReturnValue(100);
+  const deadline = fileDeadline(undefined, 500);
+  try {
+    const failure = new Error("The file step failed after the deadline.");
+    const result = await deadline.run(async () => {
+      now.mockReturnValue(600);
+      throw failure;
+    });
+    expect(result).toEqual({ status: "interrupted", by: "deadline" });
+  } finally {
+    deadline.release();
+    now.mockRestore();
+  }
+});
+
 it("does not start file work with an exhausted budget", async () => {
   const deadline = fileDeadline(undefined, 0);
   try {

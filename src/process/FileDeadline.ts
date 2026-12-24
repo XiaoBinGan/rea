@@ -92,10 +92,12 @@ export const fileDeadline = (
                 ? { status: "fulfilled", value }
                 : { status: "interrupted", by };
             },
-            (cause: unknown): FileStepOutcome<Value> => ({
-              status: "rejected",
-              cause,
-            }),
+            (cause: unknown): FileStepOutcome<Value> => {
+              const by = checkDeadline();
+              return by === undefined
+                ? { status: "rejected", cause }
+                : { status: "interrupted", by };
+            },
           ),
           promise.then((by): FileStepOutcome<Value> => ({
             status: "interrupted",
