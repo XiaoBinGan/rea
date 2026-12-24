@@ -503,6 +503,14 @@ it("keeps function slots separate from later writes on the exported class", () =
   });
 });
 
+it("keeps static function installations across debug records", () => {
+  const expected = staticScript(installFirst);
+  expect(expected.status).toBe("inferred");
+  expect(
+    staticScript([0xf1, 2, 0xf0, 0x81, 1, ...installFirst, 0xf1, 2]),
+  ).toEqual(expected);
+});
+
 it("accepts a single function installation with variable-length operands", () => {
   expect(staticScript([0x2a, 0x40, 0x83, 0, 0x68, 0x83, 0])).toEqual({
     status: "inferred",
