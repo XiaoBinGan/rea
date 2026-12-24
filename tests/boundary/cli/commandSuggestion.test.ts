@@ -20,3 +20,7 @@ it.each([
   expect(suggestCommand(name.toUpperCase(), [name, longer])).toBe(name);
   expect(suggestCommand(name.toUpperCase(), [longer, name])).toBe(name);
 });
+
+it("keeps an empty name from matching the shortest command", () => {
+  expect(suggestCommand("", ["mcp", "config", "analyze"])).toBeUndefined();
+});
