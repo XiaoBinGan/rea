@@ -19,7 +19,8 @@ export const lastZipExtraField = (
   "overrun"
 > => {
   let selected: { readonly start: number; readonly end: number } | undefined;
-  for (let at = start; at + ZIP_EXTRA_FIELD.headerBytes <= end;) {
+  for (let at = start; at < end;) {
+    if (at + ZIP_EXTRA_FIELD.headerBytes > end) return err("overrun");
     const payload = at + ZIP_EXTRA_FIELD.headerBytes;
     const next = payload + reader.u16(at + ZIP_EXTRA_FIELD.sizeOffset);
     if (next > end) return err("overrun");
