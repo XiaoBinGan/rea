@@ -25,7 +25,7 @@ export const afterColorTransformWithAlpha = (
 ): number => {
   const first = bytes[offset];
   if (first === undefined) return -1;
-  const width = (first >> 2) & 15;
+  const width = (first >> 2) & 15 || 4;
   const groups = (first >> 7) + ((first >> 6) & 1);
   const end = offset + Math.ceil((6 + 4 * width * groups) / 8);
   return end <= bytes.length ? end : -1;

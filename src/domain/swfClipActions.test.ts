@@ -194,6 +194,45 @@ it("skips a matrix, alpha color transform, ratio, instance name and clipping dep
   });
 });
 
+it("skips an alpha color transform whose zero Nbits still carries four-bit terms", () => {
+  const result = decode(
+    movie([
+      0x89,
+      4,
+      0,
+      0x40,
+      0,
+      0,
+      0,
+      0,
+      ...flags(1),
+      ...record(1, [7, 0]),
+      0,
+      0,
+      0,
+      0,
+    ]),
+  );
+  expect(result).toMatchObject({
+    ok: true,
+    value: {
+      scripts: [
+        {
+          metadata: {
+            clip: {
+              depth: 4,
+              character_id: null,
+              event_flags: 1,
+              events: ["load"],
+            },
+            reconstruction: { source: "stop();" },
+          },
+        },
+      ],
+    },
+  });
+});
+
 it("compares event declarations independently of identical action bytes", () => {
   const result = decode(
     swfMovie(
