@@ -9,7 +9,7 @@ type Clip = NonNullable<SwfScriptMetadata["clip"]>;
 
 const fixedFilterBytes = [23, 9, 15, 27, undefined, undefined, 80];
 
-const afterFilters = (reader: BinaryReader, start: number) => {
+export const afterFilters = (reader: BinaryReader, start: number) => {
   let at = start;
   const count = reader.u8(at++);
   for (let i = 0; i < count; i++) {

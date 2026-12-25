@@ -1,5 +1,6 @@
-import type { BinaryReader } from "./binaryContainer.js";
+import { BinaryFormatFailure, type BinaryReader } from "./binaryContainer.js";
 import type { SwfScriptMetadata } from "./formatMetadata/swfMetadata.js";
+import { afterFilters } from "./swfClipActions.js";
 import { afterMatrix } from "./swfDisplayFields.js";
 
 type Button = NonNullable<SwfScriptMetadata["button"]>;
@@ -16,15 +17,28 @@ const transitions: Button["events"] = [
   "overDownToIdle",
 ];
 
-const legacyActions = (bytes: Buffer): number => {
-  let at = 2;
-  while (at < bytes.length) {
-    const flags = bytes[at++]!;
-    if (flags === 0) return at;
-    if (flags & 0xf0) return -1;
-    at = afterMatrix(bytes, at + 4);
+const legacyActions = (reader: BinaryReader): number => {
+  const bytes = reader.bytes;
+  try {
+    let at = 2;
+    while (at < bytes.length) {
+      const flags = reader.u8(at++);
+      if (flags === 0) return at;
+      if (flags & 0xc0) return -1;
+      at = afterMatrix(bytes, at + 4);
+      if (at >= bytes.length) return -1;
+      if (flags & 0x10) {
+        at = afterFilters(reader, at);
+        if (at < 0) return -1;
+      }
+      if (flags & 0x20 && (at >= bytes.length || reader.u8(at++) > 14))
+        return -1;
+    }
+    return -1;
+  } catch (cause) {
+    if (cause instanceof BinaryFormatFailure) return -1;
+    throw cause;
   }
-  return -1;
 };
 
 export const readButton = (
@@ -37,7 +51,7 @@ export const readButton = (
   const character_id = reader.u16(0);
   if (!character_id) return "malformed";
   if (code === 7) {
-    const start = legacyActions(bytes);
+    const start = legacyActions(reader);
     if (start < 0) return "malformed";
     if (start === bytes.length) return "ok";
     return visit(start, bytes.length, {

@@ -39,6 +39,38 @@ describe("DefineButton tags that end after their button records", () => {
     ).toEqual(["kept"]);
   });
 
+  it("reads the actions after a filtered blend-mode button record", () => {
+    const result = decode([
+      1,
+      0,
+      0x31,
+      2,
+      0,
+      1,
+      0,
+      0x00,
+      1,
+      1,
+      ...Array<number>(9).fill(0),
+      8,
+      0,
+      7,
+      0,
+    ]);
+    if (!result.ok) throw new Error(result.error.message);
+    if (!("scripts" in result.value)) throw new Error("Missing action lists");
+    expect(result.value.scripts).toMatchObject([
+      {
+        metadata: {
+          tag_code: 7,
+          button: { character_id: 1, events: ["release"] },
+          reconstruction: { status: "inferred", source: "stop();" },
+        },
+      },
+      { metadata: { tag_code: 12 } },
+    ]);
+  });
+
   it.each([
     ["a missing record list", [1, 0]],
     ["a zero character ID", [0, 0, 0]],
