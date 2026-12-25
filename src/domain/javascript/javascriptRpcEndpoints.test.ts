@@ -51,6 +51,36 @@ describe("RPC object property ownership", () => {
   );
 
   it.each([
+    ["shorthand", 'const url = "/api/trpc"; httpBatchLink({ url });'],
+    ["explicit", 'const url = "/api/trpc"; httpBatchLink({ url: url });'],
+  ] as const)(
+    "reads a link URL held in an immutable source-level constant: %s",
+    (_name, source) => {
+      expect(rpcEndpoints(source)).toEqual([
+        {
+          kind: "network",
+          value: "/api/trpc",
+          mechanism: "trpc:link:httpBatchLink",
+        },
+      ]);
+    },
+  );
+
+  it.each([
+    ["a mutable binding", 'let url = "/api/trpc"; httpBatchLink({ url });'],
+    [
+      "a reassigned constant",
+      'const url = "/api/trpc"; url = "/other"; httpBatchLink({ url });',
+    ],
+    ["a dynamic value", "const url = runtimeUrl; httpBatchLink({ url });"],
+  ] as const)(
+    "keeps a link URL held in %s out of endpoints",
+    (_name, source) => {
+      expect(rpcEndpoints(source)).toEqual([]);
+    },
+  );
+
+  it.each([
     ['operation: "mutation"', "Old", "graphql:mutation"],
     [
       "kind: `OperationDefinition`, operation: `mutation`, name: { kind: `Name`, value: `Current` }",

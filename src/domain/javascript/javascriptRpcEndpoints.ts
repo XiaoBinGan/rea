@@ -3,10 +3,14 @@ import * as t from "@babel/types";
 import {
   unwrapJavaScriptExpression,
   semanticStaticPropertyKey,
-  semanticFinalObjectStringProperty,
+  semanticFinalObjectProperty,
+  stringValue,
 } from "./javascriptAstValues.js";
 import { calleeName } from "./javascriptStaticAnalysisHelpers.js";
-import type { JavaScriptBindingIndex } from "./javascriptSemanticState.js";
+import {
+  semanticStableInitializer,
+  type JavaScriptBindingIndex,
+} from "./javascriptSemanticState.js";
 import { createJavaScriptGraphqlScan } from "./javascriptGraphqlOperations.js";
 
 import type {
@@ -113,15 +117,45 @@ export const isJavaScriptRpcClientFactory = (node: t.Node): boolean => {
   );
 };
 
+const trpcConstantString = (
+  node: t.Node | undefined,
+  index: JavaScriptBindingIndex,
+  seen = new Set<string>(),
+): string | undefined => {
+  if (node === undefined) return undefined;
+  const expression = unwrapJavaScriptExpression(node).node;
+  const literal = stringValue(expression);
+  if (literal !== undefined) return literal;
+  if (!t.isIdentifier(expression)) return undefined;
+  const binding = index.bindingForReferenceAt(expression);
+  if (
+    binding === undefined ||
+    binding.mutable ||
+    seen.has(binding.bindingId) ||
+    binding.declarationKinds.size !== 1 ||
+    !binding.declarationKinds.has("const")
+  )
+    return undefined;
+  seen.add(binding.bindingId);
+  const initializer = semanticStableInitializer(binding, index.bindings);
+  return initializer === undefined || initializer.projection.length !== 0
+    ? undefined
+    : trpcConstantString(initializer.node, index, seen);
+};
+
 const trpcLinkUrl = (
   node: t.CallExpression | t.OptionalCallExpression,
+  index: JavaScriptBindingIndex,
 ): JavaScriptRpcEndpoint | undefined => {
   const name = calleeName(node.callee);
   const factory = name.slice(name.lastIndexOf(".") + 1);
   if (!TRPC_URL_FACTORIES.has(factory)) return undefined;
   const options = node.arguments[0];
   if (!t.isObjectExpression(options)) return undefined;
-  const url = semanticFinalObjectStringProperty(options, "url");
+  const url = trpcConstantString(
+    semanticFinalObjectProperty(options, "url"),
+    index,
+  );
   return url === undefined
     ? undefined
     : { value: url, mechanism: `trpc:link:${factory}` };
@@ -171,7 +205,7 @@ export const createJavaScriptRpcScan = (
   return {
     inspect: (node) => {
       if (t.isCallExpression(node) || t.isOptionalCallExpression(node))
-        return trpcLinkUrl(node) ?? procedure(node);
+        return trpcLinkUrl(node, index) ?? procedure(node);
       return graphql.inspect(node);
     },
     finish: graphql.finish,
