@@ -27,7 +27,7 @@ it("keeps duplicate properties, array positions and cycles as ordered fields", (
   ]);
 });
 
-it("uses only AMF0 complex objects for reference indices", () => {
+it("indexes AMF0 date and XML objects in the reference table", () => {
   const value = packet(
     "0a00000004" +
       "0b00000000000000000000" +
@@ -37,7 +37,7 @@ it("uses only AMF0 complex objects for reference indices", () => {
   );
   expect(read(value)?.messages[0]?.values[4]).toMatchObject({
     kind: "reference",
-    value: 3,
+    value: 1,
   });
 });
 
