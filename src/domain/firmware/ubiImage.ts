@@ -36,6 +36,25 @@ export const UBI_STATIC_PAYLOAD_CRC_LIMIT = "UBI static payload CRC bytes";
 const UBI_SPACING_CHECK_PEBS = 4;
 const SCAN_CHUNK_BYTES = 64 * 1024;
 
+export type UbiHeaderPaddingFacts = { bytes: number; offset: number | null };
+
+const UBI_EC_HEADER_PADDING = [5, 8, 28, 60] as const;
+const UBI_VID_HEADER_PADDING = [16, 20, 36, 40, 48, 60] as const;
+const observeHeaderPadding = (
+  facts: UbiHeaderPaddingFacts | undefined,
+  bytes: Uint8Array,
+  base: number,
+  ranges: readonly number[],
+): void => {
+  if (facts === undefined) return;
+  for (let index = 0; index < ranges.length; index += 2)
+    for (let at = ranges[index]!; at < ranges[index + 1]!; at += 1)
+      if (bytes[at] !== 0) {
+        facts.bytes += 1;
+        facts.offset ??= base + at;
+      }
+};
+
 const UBI_FORMAT = "ubi-image";
 const HEADER_CRC_BYTES = 60;
 const VTBL_CRC_BYTES = 168;
@@ -598,6 +617,7 @@ export const classifyUbiPeb = (
   bytes: Uint8Array,
   index: number,
   geometry: UbiGeometry,
+  padding?: UbiHeaderPaddingFacts,
 ): Result<UbiPeb, UbiImageParseError> => {
   const ecBytes = bytes.subarray(0, UBI_HEADER_BYTES);
   const vidBytes = bytes.subarray(
@@ -629,6 +649,12 @@ export const classifyUbiPeb = (
       reason: unsupportedVersion(ec.header.version),
       ec: null,
     });
+  observeHeaderPadding(
+    padding,
+    ecBytes,
+    index * geometry.pebSize,
+    UBI_EC_HEADER_PADDING,
+  );
   if (
     ec.header.vidHeaderOffset !== geometry.vidHeaderOffset ||
     ec.header.dataOffset !== geometry.dataOffset
@@ -646,6 +672,12 @@ export const classifyUbiPeb = (
   if (read.state === "invalid")
     return ok({ state: "corrupt", reason: read.reason, ec: facts });
   const { vid } = read;
+  observeHeaderPadding(
+    padding,
+    vidBytes,
+    index * geometry.pebSize + geometry.vidHeaderOffset,
+    UBI_VID_HEADER_PADDING,
+  );
   if (
     !isVolumeType(vid.volType) ||
     vid.dataPad >= geometry.lebSize ||
@@ -1174,8 +1206,12 @@ const assembleUbiImage = (
   geometry: UbiGeometry,
   { pebs, writtenFree, trailingData }: UbiVerifiedBodies,
   volumeTable: UbiVolumeTable,
-  verifiedCopies: ReadonlySet<number>,
+  inputs: {
+    verifiedCopies: ReadonlySet<number>;
+    headerPadding: UbiHeaderPaddingFacts;
+  },
 ): UbiImage => {
+  const { verifiedCopies, headerPadding } = inputs;
   const { lebs, stale, interrupted } = winningLebs(pebs, verifiedCopies);
   const used = new Set<string>();
   let ignoredLebCount = 0;
@@ -1212,6 +1248,10 @@ const assembleUbiImage = (
   if (trailingData !== null)
     unaccounted.push(
       `${String(trailingData.count)} physical eraseblock(s) hold unexpected bytes after a static payload or in data_pad padding, first at offset ${String(trailingData.firstOffset)}. Those bytes are outside the extracted volumes.`,
+    );
+  if (headerPadding.bytes > 0)
+    unaccounted.push(
+      `${String(headerPadding.bytes)} nonzero byte(s) in UBI erase-counter and volume-identifier header reserved fields, the first at offset ${String(headerPadding.offset)}, were not interpreted.`,
     );
   const coverage = new CoverageAccumulator().recordComplete();
   if (volumeTable.copiesAgree === false || unaccounted.length > 0)
@@ -1273,6 +1313,7 @@ interface UbiPebCandidateCheck {
   readonly verifiedCopies: ReadonlySet<number>;
   readonly pebError: UbiImageParseError | null;
   readonly smallerGridError: UbiImageParseError | null;
+  readonly headerPadding: UbiHeaderPaddingFacts;
   readonly passedOverHeaderOffset?: number | null;
 }
 
@@ -1285,6 +1326,7 @@ const judgeUbiPebCandidate = async (
     verifiedCopies,
     pebError,
     smallerGridError,
+    headerPadding,
     passedOverHeaderOffset = null,
   }: UbiPebCandidateCheck,
 ): Promise<UbiPebCandidateVerdict> => {
@@ -1350,12 +1392,10 @@ const judgeUbiPebCandidate = async (
     };
   const verifiedPebs = await verifyUbiPebBodies(ctx, geometry, pebs);
   if (!verifiedPebs.ok) return { state: "stop", error: verifiedPebs.error };
-  const image = assembleUbiImage(
-    geometry,
-    verifiedPebs.value,
-    table.value,
+  const image = assembleUbiImage(geometry, verifiedPebs.value, table.value, {
     verifiedCopies,
-  );
+    headerPadding,
+  });
   if (undersized !== -1 && minUndersizedPebBytes !== null) {
     const peb = pebs[undersized];
     const needed = peb?.state === "corrupt" ? (peb.vidMinPebSize ?? 0) : 0;
@@ -2019,6 +2059,7 @@ const evaluateUbiPebCandidate = async (
   const measured = ubiGeometry(ctx.first, candidate, ctx.fileSize, null, ctx);
   if (!measured.ok) return { state: "retry", error: measured.error };
   const pebs: UbiPeb[] = [];
+  const headerPadding: UbiHeaderPaddingFacts = { bytes: 0, offset: null };
   let pebError: UbiImageParseError | null = null;
   for (let index = 0; index < measured.value.pebCount; index += 1) {
     await ctx.checkpoint?.(index % 256 === 0);
@@ -2029,6 +2070,7 @@ const evaluateUbiPebCandidate = async (
       ),
       index,
       measured.value,
+      headerPadding,
     );
     if (peb.ok) {
       pebs.push(peb.value);
@@ -2068,6 +2110,7 @@ const evaluateUbiPebCandidate = async (
     verifiedCopies,
     pebError,
     smallerGridError,
+    headerPadding,
     passedOverHeaderOffset,
   });
 };
