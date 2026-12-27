@@ -6,6 +6,7 @@ import {
   ZIP_LOCAL_HEADER_SIGNATURE,
   zipLocalDataOffset,
 } from "./zipLocalHeader.js";
+import { ZIP_EXTRA_FIELD, lastZipExtraField } from "./zipExtraFields.js";
 import {
   ZIP_CLASSIC_DIRECTORY_LIMITS,
   ZIP_EOCD_BYTES,
@@ -208,6 +209,26 @@ const deferredEntryEnd = async (
   return unfollowed;
 };
 
+const localZip64CompressedSize = (
+  header: BinaryReader,
+  extra: Buffer,
+): number | undefined => {
+  const fields = new BinaryReader(extra, true, "zip");
+  const selected = lastZipExtraField(
+    fields,
+    0,
+    extra.length,
+    ZIP_EXTRA_FIELD.zip64,
+  );
+  if (!selected.ok || selected.value === undefined) return undefined;
+  const { start, end } = selected.value;
+  const at =
+    start + (header.u32(14) === ZIP_CLASSIC_DIRECTORY_LIMITS.size ? 8 : 0);
+  if (at + 8 > end) return undefined;
+  const size = fields.word(at, 64);
+  return size <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(size) : undefined;
+};
+
 const localStep = async (
   header: BinaryReader,
   at: Position,
@@ -219,13 +240,39 @@ const localStep = async (
   const dataOffset = zipLocalDataOffset(header, at.offset);
   if (dataOffset === undefined) return { shortfall: undefined };
   const deferred = (header.u16(6) & DATA_DESCRIPTOR_FLAG) !== 0;
-  if (!deferred && compressed === ZIP_CLASSIC_DIRECTORY_LIMITS.size)
-    return { shortfall: undefined };
+  let stored = compressed;
+  if (!deferred && compressed === ZIP_CLASSIC_DIRECTORY_LIMITS.size) {
+    const nameBytes = header.u16(26);
+    const extraBytes = header.u16(28);
+    const headerBytes = ZIP_LOCAL_HEADER_BYTES + nameBytes + extraBytes;
+    if (headerBytes > at.available)
+      return cut("ZIP local file header", "header", at, headerBytes);
+    const extra = Buffer.from(
+      await scan.read(
+        at.offset + ZIP_LOCAL_HEADER_BYTES + nameBytes,
+        extraBytes,
+      ),
+    );
+    if (extra.length !== extraBytes)
+      return cut(
+        "ZIP local file extra field",
+        "header",
+        {
+          offset: at.offset + ZIP_LOCAL_HEADER_BYTES + nameBytes,
+          available: extra.length,
+          fileSize: at.fileSize,
+        },
+        extraBytes,
+      );
+    const resolved = localZip64CompressedSize(header, extra);
+    if (resolved === undefined) return { shortfall: undefined };
+    stored = resolved;
+  }
   if (deferred && dataOffset > at.fileSize)
     return cut("ZIP local file header", "header", at, dataOffset - at.offset);
   const next = deferred
     ? await deferredEntryEnd(dataOffset, at.fileSize, scan)
-    : dataOffset + compressed;
+    : dataOffset + stored;
   if (next === undefined)
     return {
       shortfall: {

@@ -64,6 +64,49 @@ it("reports a ZIP cut after its first local header as truncated, except at an en
   });
 });
 
+const zip64LocalHeader = (): Buffer => {
+  const header = Buffer.alloc(30 + 1 + 20);
+  header.writeUInt32LE(0x04034b50, 0);
+  header.writeUInt16LE(45, 4);
+  header.writeUInt32LE(0xffffffff, 18);
+  header.writeUInt32LE(0xffffffff, 22);
+  header.writeUInt16LE(1, 26);
+  header.writeUInt16LE(20, 28);
+  header.write("a", 30, "latin1");
+  header.writeUInt16LE(0x0001, 31);
+  header.writeUInt16LE(16, 33);
+  header.writeBigUInt64LE(5n, 35);
+  header.writeBigUInt64LE(5n, 43);
+  return Buffer.concat([header, Buffer.from("hello")]);
+};
+
+it("uses a ZIP64 extra field when a non-deferred entry has no data descriptor", async () => {
+  const file = zip64LocalHeader().subarray(0, 53);
+  expect(
+    await zipEntryShortfall(
+      file.length,
+      async (start, size) => file.subarray(start, start + size),
+      { maximumEntries: 1000, windowBytes: 64, checkpoint: () => undefined },
+    ),
+  ).toEqual({
+    detail: "ZIP entry at offset 0 needs 56 bytes; 53 remain",
+    offset: 0,
+    field: "data",
+    extent: { availableBytes: 53, requiredBytes: 56 },
+  });
+});
+
+it("does not report a complete ZIP64 local entry as truncated", async () => {
+  const file = zip64LocalHeader();
+  expect(
+    await zipEntryShortfall(
+      file.length,
+      async (start, size) => file.subarray(start, start + size),
+      { maximumEntries: 1000, windowBytes: 64, checkpoint: () => undefined },
+    ),
+  ).toBeUndefined();
+});
+
 const deferredArchive = async (
   options: { readonly zip64?: boolean; readonly level?: number } = {},
 ) => {
