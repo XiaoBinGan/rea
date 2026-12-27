@@ -1050,6 +1050,46 @@ it("treats empty operation digests as absent and rejects malformed lengths", () 
   }
 });
 
+it("treats empty partition hashes as absent and rejects malformed partition hashes", () => {
+  const data = Buffer.from("BOOT");
+  for (const hash of [Buffer.alloc(0), Buffer.alloc(31)]) {
+    const parsed = parse(
+      buildAndroidOtaPayload({
+        partitions: [
+          {
+            name: "boot",
+            newHash: hash,
+            oldHash: hash,
+            operations: [{ type: 0, data }],
+          },
+        ],
+      }),
+    );
+    if (hash.length === 0) {
+      expect(parsed).toMatchObject({
+        ok: true,
+        value: {
+          partitions: [
+            {
+              oldPartitionInfo: { hashHex: null },
+              newPartitionInfo: { hashHex: null },
+            },
+          ],
+        },
+      });
+    } else {
+      expect(parsed).toMatchObject({
+        ok: false,
+        error: {
+          message: expect.stringContaining(
+            "PartitionInfo hash must be 32 bytes or empty",
+          ),
+        },
+      });
+    }
+  }
+});
+
 it("compares each digest claim when operation data is shared", async () => {
   const data = Buffer.alloc(4096, 0x42);
   const expected = createHash("sha256").update(data).digest();

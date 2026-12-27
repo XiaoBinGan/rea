@@ -541,7 +541,10 @@ const decodePartitionInfo = (
       return;
     }
     if (field === 2 && wire === WireType.LengthDelimited) {
-      info.hashHex = hex(reader.bytes());
+      const digest = reader.bytes();
+      if (digest.length !== 0 && digest.length !== 32)
+        fail(malformed("PartitionInfo hash must be 32 bytes or empty"));
+      info.hashHex = digest.length === 0 ? null : hex(digest);
       return;
     }
     reader.skip(wire);
