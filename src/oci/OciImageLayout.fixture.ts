@@ -48,6 +48,11 @@ export interface OciImageLayoutFixtureConfig {
   readonly volumes?: Readonly<Record<string, unknown>>;
   readonly labels?: Readonly<Record<string, string>>;
   readonly stopSignal?: string;
+  readonly configAliases?: Readonly<Record<string, unknown>>;
+  readonly historyAliases?: readonly (
+    | Readonly<Record<string, unknown>>
+    | undefined
+  )[];
   readonly diffIds?: readonly string[];
   readonly history?: readonly {
     readonly created?: string;
@@ -85,23 +90,29 @@ const defaultConfig = (
     Volumes: options.volumes ?? { "/data": {} },
     Labels: options.labels ?? { "org.opencontainers.image.title": "fixture" },
     StopSignal: options.stopSignal ?? "SIGTERM",
+    ...options.configAliases,
   },
   rootfs: {
     type: "layers",
     diff_ids: options.diffIds ?? [layerDigest],
   },
-  history: options.history ?? [
-    {
-      created: "2024-01-02T03:04:05Z",
-      created_by: "/bin/sh -c #(nop) ADD layer",
-      empty_layer: false,
-    },
-    {
-      created: "2024-01-02T03:04:06Z",
-      created_by: "/bin/sh -c #(nop) ENV SECRET=redact-me",
-      empty_layer: true,
-    },
-  ],
+  history: (
+    options.history ?? [
+      {
+        created: "2024-01-02T03:04:05Z",
+        created_by: "/bin/sh -c #(nop) ADD layer",
+        empty_layer: false,
+      },
+      {
+        created: "2024-01-02T03:04:06Z",
+        created_by: "/bin/sh -c #(nop) ENV SECRET=redact-me",
+        empty_layer: true,
+      },
+    ]
+  ).map((entry, index) => ({
+    ...entry,
+    ...options.historyAliases?.[index],
+  })),
 });
 
 export const serializeIndex = (manifests: readonly object[]): string =>

@@ -169,6 +169,87 @@ cliTest(
 );
 
 cliTest(
+  "reports conflicting image config and history spellings through CLI and MCP",
+  async ({ cli }) => {
+    const path = await createTestTempDirectory("rea-oci-cli-alias-");
+    await writeOciImageLayoutFixture(path, {
+      config: {
+        user: "1000",
+        env: ["A=1"],
+        cmd: ["first"],
+        configAliases: {
+          user: "2000",
+          env: ["A=1"],
+          cmd: ["second"],
+        },
+        history: [
+          { created_by: "one" },
+          { created_by: "same", empty_layer: true },
+          { empty_layer: true },
+        ],
+        historyAliases: [
+          { createdBy: "two" },
+          { createdBy: "same", emptyLayer: true },
+          { emptyLayer: false },
+        ],
+      },
+    });
+
+    const result = await cli.run({
+      arguments: ["inspect-oci-image-layout", path, "--json"],
+    });
+    expect(result.exitCode, result.stderr).toBe(0);
+    const evidence = completeLayoutEvidenceSchema.parse(result.json);
+    const report = evidence.normalized_result;
+    expect(report.images[0]).toMatchObject({
+      user: "1000",
+      cmd: ["first"],
+      env: expect.arrayContaining([{ name: "A", value: "1" }]),
+      history: [
+        { created_by: "one", empty_layer: null },
+        { created_by: "same", empty_layer: true },
+        { created_by: null, empty_layer: true },
+      ],
+    });
+    expect(report.coverage.status).toBe("partial");
+    expect(report.findings).toHaveLength(4);
+    expect(report.findings).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          kind: "malformed_blob_json",
+          message: expect.stringContaining(
+            "config.User and config.user declare different values; the parsed value is ambiguous.",
+          ),
+        }),
+        expect.objectContaining({
+          kind: "malformed_blob_json",
+          message: expect.stringContaining(
+            "config.Cmd and config.cmd declare different values; the parsed value is ambiguous.",
+          ),
+        }),
+        expect.objectContaining({
+          kind: "malformed_blob_json",
+          message: expect.stringContaining(
+            "history member [0] declares conflicting created_by and createdBy values; the parsed value is ambiguous.",
+          ),
+        }),
+        expect.objectContaining({
+          kind: "malformed_blob_json",
+          message: expect.stringContaining(
+            "history member [2] declares conflicting empty_layer and emptyLayer values; the parsed value is ambiguous.",
+          ),
+        }),
+      ]),
+    );
+
+    const { call } = await sharedMcp();
+    const reply = await call(operation, { path });
+    expect(reply.isError, JSON.stringify(reply.content)).not.toBe(true);
+    expectCliMcpEvidenceParity(result.json, reply.structuredContent, path);
+  },
+);
+
+cliTest(
   "preserves include_env_values through CLI, MCP and retained views",
   async ({ cli }) => {
     const path = await createTestTempDirectory("rea-oci-cli-env-");

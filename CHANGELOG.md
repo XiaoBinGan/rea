@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Report conflicting image config field spellings in `inspect_oci_image_layout` instead of silently selecting one value.
+
 - Preserve cancellation and completed systemd journal header pages when the reader fails to close. Keep cleanup available for retry. [#1065](https://github.com/morluto/rea/issues/1065).
 
 - Honor cancellation while `inspect_keyed_archive` closes its bundle reader. Keep the decoded archive in the cancellation details and preserve pending cleanup if the close fails. [#1065](https://github.com/morluto/rea/issues/1065).
