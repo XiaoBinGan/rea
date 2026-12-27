@@ -253,6 +253,54 @@ it("marks nonzero bytes inside an unnamed target name field as incomplete with t
   ]);
 });
 
+it("keeps target naming on bTargetNamed and reports nonzero reserved target-prefix bytes", () => {
+  const unnamed = Buffer.from(
+    dfuseFile({
+      targets: [
+        {
+          alternateSetting: 0,
+          elements: [{ address: 0x0800_0000, data: [0x11, 0x22] }],
+        },
+      ],
+    }),
+  );
+  const clean = image(unnamed);
+  expect(clean.complete).toBe(true);
+  expect(clean.elements.map(({ targetName }) => targetName)).toEqual([null]);
+
+  const dirtyUnnamed = Buffer.from(unnamed);
+  dirtyUnnamed[19] = 0x40;
+  const decodedUnnamed = image(dirtyUnnamed);
+  expect(decodedUnnamed.complete).toBe(false);
+  expect(decodedUnnamed.elements.map(({ targetName }) => targetName)).toEqual([
+    null,
+  ]);
+  expect(decodedUnnamed.limitations).toEqual([
+    "Nonzero reserved bytes in a DfuSe target prefix start at file offset 19.",
+  ]);
+
+  const named = Buffer.from(
+    dfuseFile({
+      targets: [
+        {
+          alternateSetting: 0,
+          name: "App",
+          elements: [{ address: 0x0800_0000, data: [0x11, 0x22] }],
+        },
+      ],
+    }),
+  );
+  named[19] = 0x80;
+  const decodedNamed = image(named);
+  expect(decodedNamed.complete).toBe(false);
+  expect(decodedNamed.elements.map(({ targetName }) => targetName)).toEqual([
+    "App",
+  ]);
+  expect(decodedNamed.limitations).toEqual([
+    "Nonzero reserved bytes in a DfuSe target prefix start at file offset 19.",
+  ]);
+});
+
 it("recognizes a file only by the DfuSe prefix together with the DFU suffix", () => {
   const bytes = dfuseFile(DFUSE_PACK_EQUIVALENT);
   expect(recognized(bytes)).toBe(true);

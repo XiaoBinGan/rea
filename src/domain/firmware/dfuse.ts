@@ -204,7 +204,9 @@ const parseDfuSe = (
     },
     elements,
     complete:
-      walk.firstNameTail === undefined && walk.firstUnnamedName === undefined,
+      walk.firstNameTail === undefined &&
+      walk.firstUnnamedName === undefined &&
+      walk.firstPrefixReserved === undefined,
     limitations: [
       ...(overlaps.count === 0
         ? []
@@ -226,6 +228,11 @@ const parseDfuSe = (
         : [
             `Nonzero data in an unnamed DfuSe target name field starts at file offset ${String(walk.firstUnnamedName)}.`,
           ]),
+      ...(walk.firstPrefixReserved === undefined
+        ? []
+        : [
+            `Nonzero reserved bytes in a DfuSe target prefix start at file offset ${String(walk.firstPrefixReserved)}.`,
+          ]),
     ],
   });
 };
@@ -235,6 +242,7 @@ class TargetWalk {
   readonly unlisted: string[] = [];
   firstNameTail: number | undefined;
   firstUnnamedName: number | undefined;
+  firstPrefixReserved: number | undefined;
   unlistedCount = 0;
   elementCount = 0;
   emptyElements = 0;
@@ -268,11 +276,17 @@ class TargetWalk {
         offset + 266,
         `target ${String(targetIndex)} declares ${String(targetSize)} bytes, but the image ends at byte ${String(this.suffixStart)}`,
       );
+    if (this.firstPrefixReserved === undefined)
+      for (let at = offset + 8; at < offset + TARGET_NAME_OFFSET; at += 1)
+        if (bytes[at] !== 0) {
+          this.firstPrefixReserved = at;
+          break;
+        }
     const target = {
       targetIndex,
       alternateSetting: bytes[offset + 6] ?? 0,
       targetName:
-        readUint32(bytes, offset + 7) === 0
+        bytes[offset + 7] === 0
           ? this.#unnamedTargetName(offset + TARGET_NAME_OFFSET)
           : this.#targetName(offset + TARGET_NAME_OFFSET),
     };
