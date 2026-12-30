@@ -131,7 +131,7 @@ export const projectErlangBeamView = (
       lambdas: lambdas?.length ?? null,
       chunks: chunks.length,
     },
-    limitation_count: limitations.length,
+    limitation_count: new Set([...parent.limitations, ...limitations]).size,
   };
   const shared = {
     ...artifactReportContext(parent, "inspect_erlang_beam", parsed.value),
