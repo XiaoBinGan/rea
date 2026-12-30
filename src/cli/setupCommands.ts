@@ -369,8 +369,14 @@ const runSetupCommand = async (
     input.structuredOutput,
     input.stdoutIsTerminal,
   );
-  if (options.dshToolLoading !== undefined && !options.client.includes("dsh"))
-    throw new ConfigurationError("--dsh-tool-loading requires --client dsh.");
+  if (
+    options.dshToolLoading !== undefined &&
+    !options.client.includes("dsh") &&
+    !options.allDetected
+  )
+    throw new ConfigurationError(
+      "--dsh-tool-loading requires --client dsh or --all-detected.",
+    );
   if (
     options.dshToolLoading === "on-demand" &&
     options.toolCatalogProfile === "hot-cold"

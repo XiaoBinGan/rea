@@ -313,6 +313,40 @@ cliTest(
 );
 
 cliTest(
+  "accepts DSH loading when --all-detected selects DSH",
+  async ({ cli }) => {
+    const home = await createTestTempDirectory("rea-dsh-all-detected-");
+    const dsh = join(home, ".dsh", "cordis.patch.yml");
+    await mkdir(dirname(dsh), { recursive: true });
+    const result = await cli.run({
+      arguments: [
+        "setup",
+        "--all-detected",
+        "--dsh-tool-loading",
+        "on-demand",
+        "--no-skill",
+        "--dry-run",
+        "--json",
+      ],
+      cwd: home,
+      environment: {
+        HOME: home,
+        USERPROFILE: home,
+        DSH_HOME: dirname(dsh),
+        XDG_CONFIG_HOME: join(home, ".config"),
+        XDG_DATA_HOME: join(home, ".local/share"),
+        XDG_CACHE_HOME: join(home, ".cache"),
+      },
+    });
+    expect(result.exitCode, result.stderr).toBe(0);
+    expect(result.json).toMatchObject({
+      status: "planned",
+      plannedActions: [expect.objectContaining({ id: "configure_client:dsh" })],
+    });
+  },
+);
+
+cliTest(
   "previews, saves and reverses a tool pack without losing client settings",
   async ({ cli }) => {
     const home = await createTestTempDirectory("rea-setup-pack-");
