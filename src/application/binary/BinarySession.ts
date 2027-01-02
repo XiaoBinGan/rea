@@ -824,7 +824,12 @@ export class BinarySession
         active: true,
       });
       if (unreported !== undefined) return err(unreported);
-      const pendingCleanup = await this.#retryPendingCleanup();
+      const pendingCleanup = await waitForAbortable(
+        this.#retryPendingCleanup(),
+        signal,
+      );
+      if (pendingCleanup instanceof AbortedWait)
+        return err(cancelledBy(operationName, pendingCleanup));
       if (!pendingCleanup.ok)
         return err(
           isAborted(signal)
