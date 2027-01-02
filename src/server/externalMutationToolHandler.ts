@@ -48,6 +48,7 @@ export type ExternalMutation<Input = unknown> =
       | {
           readonly prepare: (
             input: Input,
+            signal: AbortSignal,
           ) => Promise<Result<EvidenceCommand, AnalysisError>>;
           readonly run?: never;
         }
@@ -119,7 +120,7 @@ export const createExternalMutationToolHandler =
     const prepared: Result<EvidenceCommand, AnalysisError> =
       mutation.prepare === undefined
         ? ok((commandSignal) => mutation.run(input, commandSignal))
-        : await mutation.prepare(input);
+        : await mutation.prepare(input, signal);
     if (!prepared.ok) return failed(prepared.error);
     const command = prepared.value;
     const observed = await runWithExternalMutationAdmission(

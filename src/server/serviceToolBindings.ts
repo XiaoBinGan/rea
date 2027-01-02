@@ -41,6 +41,8 @@ import type { BinarySessionPort } from "../application/binary/BinarySessionPort.
 import type { WorkflowSession } from "../application/SessionWorkflowEvidence.js";
 import type { WebModuleTraceService } from "../application/WebModuleTraceService.js";
 import type { AnalysisError } from "../domain/analysisErrorBase.js";
+import { cancelledBy } from "../domain/analysisErrorCore.js";
+import { AbortedWait, waitForAbortable } from "../process/AbortablePromise.js";
 import { bindWebSourceLocationTools } from "./webSourceLocationToolBindings.js";
 import { toolContract } from "../contracts/toolContracts.js";
 import { redactExplicitFailure } from "../domain/explicitSensitiveFailure.js";
@@ -159,10 +161,18 @@ export interface ReverseEngineeringToolOptions {
 
 const prepareRizinCommand =
   (service: ReverseEngineeringToolOptions["service"]) =>
-  async (input: unknown): Promise<Result<EvidenceCommand, AnalysisError>> => {
+  async (
+    input: unknown,
+    abortSignal: AbortSignal,
+  ): Promise<Result<EvidenceCommand, AnalysisError>> => {
     const request = resolveRizinCommandRequest(input);
     if (!request.ok) return request;
-    const cleanup = await service.retryCleanup("execute_rizin_command");
+    const cleanup = await waitForAbortable(
+      service.retryCleanup("execute_rizin_command"),
+      abortSignal,
+    );
+    if (cleanup instanceof AbortedWait)
+      return err(cancelledBy("execute_rizin_command", cleanup));
     if (!cleanup.ok) return cleanup;
     return ok((signal) =>
       service.executeRizinCommandValidated(request.value, { signal }),
