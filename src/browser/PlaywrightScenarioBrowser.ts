@@ -57,6 +57,7 @@ import {
 } from "./PlaywrightScenarioStartupProxy.js";
 import { CdpMalformedReply } from "./protocol/CdpCommands.js";
 import { errorMessage } from "../kernel/errorMessage.js";
+import { AbortedWait, waitForAbortable } from "../process/AbortablePromise.js";
 
 const OPERATION = "capture_browser_scenario" as const;
 export const SCENARIO_PROFILE_PREFIX = `rea-browser-scenario-${process.pid}-`;
@@ -731,7 +732,13 @@ const openAttachedScenarioBrowser = async (
   let artifactsDir: string | undefined;
   try {
     const priorOwner = lease.admission.cleanupOwner;
-    if (priorOwner !== undefined) await priorOwner.close();
+    if (priorOwner !== undefined) {
+      const closed = await waitForAbortable(priorOwner.close(), signal);
+      if (closed instanceof AbortedWait)
+        throw new BrowserObservationError(OPERATION, "cancelled", {
+          cause: closed.carried,
+        });
+    }
     throwIfScenarioCancelled(signal);
 
     if (platform === "android") {

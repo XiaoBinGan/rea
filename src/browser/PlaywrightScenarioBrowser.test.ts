@@ -1,4 +1,5 @@
 import { EventEmitter } from "node:events";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { browserObservationEndpointSchema } from "../domain/browserObservation.js";
 import { AnalysisError } from "../domain/analysisErrorBase.js";
 import { AnalysisCleanupLease } from "../resources/AnalysisCleanupLease.js";
@@ -1131,6 +1132,51 @@ it("keeps the next attachment exclusive while retrying an earlier disconnect", a
   expect(disconnect).toHaveBeenCalledTimes(2);
   expect(retry).toHaveBeenCalledBefore(second.connectOverCDP);
   expect(releaseSecond).toHaveBeenCalledBefore(third.connectOverCDP);
+});
+
+it("cancels an attachment waiting for an earlier retained close", async () => {
+  const retry = phaseGate();
+  const disconnect = vi
+    .fn()
+    .mockRejectedValueOnce(new Error("disconnect failed"))
+    .mockImplementationOnce(() => retry.hold());
+  const first = await attachedBrowserFixture({
+    closeBrowser: disconnect,
+  }).open();
+  try {
+    await expect(first.cleanup.close()).rejects.toMatchObject({
+      reason: "cleanup_failed",
+    });
+
+    const second = attachedBrowserFixture();
+    const caller = new AbortController();
+    const reason = new Error("cancel attachment waiting for earlier cleanup");
+    const opening = second.open(caller.signal);
+    const outcome = observeOutcome(opening);
+    await retry.reached(opening, "earlier attached browser cleanup");
+    caller.abort(reason);
+    const completed = await Promise.race([
+      outcome,
+      nextTurn("waiting for earlier attached browser cleanup" as const),
+    ]);
+    if (typeof completed === "string") throw new Error(completed);
+    if (completed.ok) throw new Error("Expected attachment cancellation");
+    expect(completed.cause).toMatchObject({
+      _tag: "BrowserObservationError",
+      reason: "cancelled",
+      cause: reason,
+    });
+    expect(second.connectOverCDP).not.toHaveBeenCalled();
+
+    retry.release();
+    const third = attachedBrowserFixture();
+    const thirdOpened = await third.open();
+    await thirdOpened.cleanup.close();
+    expect(disconnect).toHaveBeenCalledTimes(2);
+    expect(third.connectOverCDP).toHaveBeenCalledOnce();
+  } finally {
+    retry.release();
+  }
 });
 
 it("serializes concurrent attach across loopback spellings of one browser", async () => {
