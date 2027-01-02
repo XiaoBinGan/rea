@@ -1,3 +1,4 @@
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { createDeferred } from "../../../tests/fixtures/deferred.js";
 import { fixtureAddressNameCapability as capability } from "../../../tests/fixtures/analysisExecution.js";
 import { describe, expect, it } from "vitest";
@@ -1861,6 +1862,64 @@ it("does not inspect a new selection after cancellation while its retained candi
     () => {
       allowClose = true;
       cleanupRetry.release();
+    },
+    async () => {
+      await selecting;
+    },
+    () => closeRegistry(registry),
+  ]);
+});
+
+it("cancels a selection waiting for an in-flight provider cleanup without abandoning the close", async () => {
+  const base = candidate("alpha").provider;
+  const cleanup = phaseGate();
+  let closes = 0;
+  const registry = new AnalysisProviderRegistry([
+    {
+      ...base,
+      closeOwnedResources: async () => {
+        closes++;
+        await cleanup.hold();
+        return ok(null);
+      },
+    },
+  ]);
+  const controller = new AbortController();
+  const reason = { request: "cancel while provider cleanup is in flight" };
+  let closing: ReturnType<typeof registry.closeOwnedResources> | undefined;
+  let closed = false;
+  let selecting: ReturnType<typeof registry.select> | undefined;
+  await withVerifierCleanup(async () => {
+    closing = registry.closeOwnedResources().then((result) => {
+      closed = true;
+      return result;
+    });
+    await cleanup.reached(closing, "provider cleanup");
+    selecting = registry.select(DATABASE_TARGET, "alpha", {
+      signal: controller.signal,
+    });
+    controller.abort(reason);
+    const result = await Promise.race([
+      selecting,
+      nextTurn("waiting for provider cleanup" as const),
+    ]);
+    expect(result).toMatchObject({
+      ok: false,
+      error: {
+        _tag: "AnalysisCancelledError",
+        operation: "open_binary",
+        cause: reason,
+      },
+    });
+    expect(closes).toBe(1);
+    expect(closed).toBe(false);
+    cleanup.release();
+    expect(await closing).toEqual(ok(null));
+    expect((await registry.select(DATABASE_TARGET, "alpha")).ok).toBe(true);
+    expect(closes).toBe(1);
+  }, [
+    () => {
+      cleanup.release();
     },
     async () => {
       await selecting;

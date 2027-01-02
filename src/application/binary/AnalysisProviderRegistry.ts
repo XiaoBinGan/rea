@@ -5,6 +5,10 @@ import {
   bindArtifactFileCleanup,
 } from "../../resources/index.js";
 import { SharedStartupAttempt } from "../../process/SharedStartupAttempt.js";
+import {
+  AbortedWait,
+  waitForAbortable,
+} from "../../process/AbortablePromise.js";
 import { ProviderAdapterError } from "../../domain/providerAdapterError.js";
 import { projectAnalysisError } from "../../domain/analysisErrorProjection.js";
 import { ProviderCleanupError } from "../../domain/providerCleanupError.js";
@@ -438,7 +442,12 @@ export class AnalysisProviderRegistry {
     if (isAborted(options.signal))
       return err(cancelledBy("open_binary", options.signal));
     if (this.#closing !== undefined) {
-      const settled = await this.#settleClosing();
+      const settled = await waitForAbortable(
+        this.#settleClosing(),
+        options.signal,
+      );
+      if (settled instanceof AbortedWait)
+        return err(cancelledBy("open_binary", settled));
       if (!settled.ok) return settled;
     }
     for (const failure of this.#selectionCleanup)
@@ -458,7 +467,12 @@ export class AnalysisProviderRegistry {
     if (isAborted(options.signal))
       return err(cancelledBy("open_binary", options.signal));
     if (this.#closing !== undefined) {
-      const admitted = await this.#settleClosing();
+      const admitted = await waitForAbortable(
+        this.#settleClosing(),
+        options.signal,
+      );
+      if (admitted instanceof AbortedWait)
+        return err(cancelledBy("open_binary", admitted));
       if (!admitted.ok) return admitted;
       if (isAborted(options.signal))
         return err(cancelledBy("open_binary", options.signal));
