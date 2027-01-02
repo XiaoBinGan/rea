@@ -1,4 +1,6 @@
 import { createDeferred } from "../../fixtures/deferred.js";
+import { setImmediate as nextTurn } from "node:timers/promises";
+import { phaseGate } from "../../support/lifecycleHarness.js";
 import { AnalysisProviderRegistry } from "../../../src/application/binary/AnalysisProviderRegistry.js";
 import { composeBinarySession } from "../../../src/application/binary/BinarySessionComposition.js";
 import { createHash } from "node:crypto";
@@ -983,6 +985,62 @@ describe.skipIf(process.platform === "win32")(
         finishClose.resolve();
         await cleaning;
         await provider.closeOwnedResources();
+      }
+    });
+
+    it("cancels an extension inspection waiting for retained descriptor cleanup", async () => {
+      const { root } = await installation();
+      const resources = new ArtifactResourceScope();
+      const retry = phaseGate<FileHandle>();
+      let closes = 0;
+      let retained: FileHandle | undefined;
+      controls.file = (handle, path) => {
+        if (path !== join(root, "Module.manifest")) return;
+        controls.file = undefined;
+        retained = handle;
+        const close = handle.close.bind(handle);
+        vi.spyOn(handle, "close").mockImplementation(async () => {
+          closes++;
+          if (closes === 1) throw new Error("controlled PSP close refusal");
+          await retry.hold(handle);
+          await close();
+        });
+      };
+      try {
+        await expect(
+          inspectGhidraPspExtension(root, INSTALL_VERSION, resources),
+        ).rejects.toThrow("PSP_EXTENSION_UNAVAILABLE");
+        expect(closes).toBe(1);
+        expect(resources.hasPending).toBe(true);
+        const waiting = new AbortController();
+        const inspection = inspectGhidraPspExtension(
+          root,
+          INSTALL_VERSION,
+          resources,
+          waiting.signal,
+        );
+        const held = await retry.reached(inspection, "retained cleanup retry");
+        expect(held).toBe(retained);
+        const reason = new Error("Cancelled during retained cleanup retry");
+        waiting.abort(reason);
+        const outcome = await Promise.race([
+          inspection.then(
+            () => "resolved" as const,
+            (failure: unknown) => failure,
+          ),
+          nextTurn("waiting for retained cleanup" as const),
+        ]);
+        if (typeof outcome === "string") throw new Error(outcome);
+        expect(outcome).toMatchObject({
+          _tag: "AnalysisCancelledError",
+          operation: "resolve_analysis_profile",
+          cause: reason,
+        });
+        expect(closes).toBe(2);
+        expect(resources.hasPending).toBe(true);
+      } finally {
+        retry.release();
+        await resources.close().catch(() => undefined);
       }
     });
   },
