@@ -643,7 +643,7 @@ class NativeMacOSClient implements AnalysisClient {
         ),
       );
     try {
-      return await this.#machoResources.run(() =>
+      const listArchitectures = () =>
         withMachoTargetSource(
           this.target,
           this.#machoResources,
@@ -683,8 +683,8 @@ class NativeMacOSClient implements AnalysisClient {
               locations: architectureLocations(result.architectures.items),
             });
           },
-        ),
-      );
+        );
+      return await this.#machoResources.run(listArchitectures, signal);
     } catch (cause: unknown) {
       return err(
         nativeMachoSourceFailure(
@@ -1328,7 +1328,7 @@ class NativeMacOSClient implements AnalysisClient {
           }),
       );
     try {
-      return await this.#machoResources.run(() =>
+      const inspectTarget = () =>
         needsPrivateOtoolOperand
           ? this.#withPrivateNativeOperand(
               {
@@ -1358,8 +1358,8 @@ class NativeMacOSClient implements AnalysisClient {
                 }
               },
             )
-          : inspect(),
-      );
+          : inspect();
+      return await this.#machoResources.run(inspectTarget, signal);
     } catch (cause: unknown) {
       return err(
         nativeMachoSourceFailure(
