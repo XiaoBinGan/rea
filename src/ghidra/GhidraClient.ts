@@ -810,41 +810,42 @@ export class GhidraClient {
       | FileSnapshotPartialObservation
       | NativeLoadImagePartialObservation
       | undefined;
-    try {
-      return await this.#fileResources.run(async () => {
-        const path = this.#snapshotPath;
-        if (
-          path === undefined ||
-          this.#closing ||
-          this.#startup.activeClose !== undefined
-        )
-          return err(
-            this.#failure(
-              "protocol",
-              "Ghidra target snapshot is unavailable before startup or after close",
-            ),
-          );
-        return ok(
-          await withArtifactRegularFile(
-            path,
-            this.#fileResources,
-            signal,
-            async ({ handle, initial }) => {
-              assertRegularFileActive(signal);
-              if (!Number.isSafeInteger(initial.size) || initial.size < 0)
-                throw new RangeError("Snapshot size must be a safe integer");
-              const value = await read(handle, initial, path);
-              assertRegularFileActive(signal);
-              const after = await handle.stat();
-              assertRegularFileActive(signal);
-              if (!sameRegularFileState(initial, after))
-                throw new RegularFileChangedError(path);
-              completedObservation = observe?.(value, path);
-              return value;
-            },
+    const work = async () => {
+      const path = this.#snapshotPath;
+      if (
+        path === undefined ||
+        this.#closing ||
+        this.#startup.activeClose !== undefined
+      )
+        return err(
+          this.#failure(
+            "protocol",
+            "Ghidra target snapshot is unavailable before startup or after close",
           ),
         );
-      });
+      return ok(
+        await withArtifactRegularFile(
+          path,
+          this.#fileResources,
+          signal,
+          async ({ handle, initial }) => {
+            assertRegularFileActive(signal);
+            if (!Number.isSafeInteger(initial.size) || initial.size < 0)
+              throw new RangeError("Snapshot size must be a safe integer");
+            const value = await read(handle, initial, path);
+            assertRegularFileActive(signal);
+            const after = await handle.stat();
+            assertRegularFileActive(signal);
+            if (!sameRegularFileState(initial, after))
+              throw new RegularFileChangedError(path);
+            completedObservation = observe?.(value, path);
+            return value;
+          },
+        ),
+      );
+    };
+    try {
+      return await this.#fileResources.run(work, signal);
     } catch (cause: unknown) {
       const cancellation =
         cause instanceof ArtifactReaderFailure && cause.reason === "cancelled"
