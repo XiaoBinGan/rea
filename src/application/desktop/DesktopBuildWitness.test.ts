@@ -33,6 +33,8 @@ import {
   type WitnessedComputer,
 } from "./DesktopBuildWitness.js";
 import { interceptFileCloses } from "../../../tests/support/interceptFileCloses.js";
+import { phaseGate } from "../../../tests/support/lifecycleHarness.js";
+import { expectCancellationDuringRetry } from "../../../tests/fixtures/descriptorCloseFailure.js";
 
 const task = {
   name: "add-eggs",
@@ -336,6 +338,71 @@ describe("published witness cancellation recovery", () => {
     },
   );
 });
+
+it.skipIf(process.platform === "win32")(
+  "cancels a retry of a published record close without losing ownership",
+  async () => {
+    const directory = await createTestTempDirectory("witness-retry-cancel-");
+    const endRecording = vi.fn(async () => ({
+      recording_id: "rec",
+      segments: [],
+    }));
+    const witnessed = recordingWitness(endRecording);
+    let isPublished = () => false;
+    let publishedCloses = 0;
+    let retrying = false;
+    const retry = phaseGate();
+    const commit = SafeOutputTree.prototype.commit;
+    const committing = vi
+      .spyOn(SafeOutputTree.prototype, "commit")
+      .mockImplementation(async function (this: SafeOutputTree, ...args) {
+        isPublished = () => this.published;
+        return commit.apply(this, args);
+      });
+    const closing = interceptFileCloses(async ({ close }) => {
+      if (!isPublished()) return close();
+      publishedCloses += 1;
+      if (!retrying) throw new Error("published witness close failed");
+      await retry.hold();
+      await close();
+    });
+    try {
+      const first = await witnessed.check(
+        { task, stage: "seed", directory },
+        new AbortController().signal,
+      );
+      expect(first.ok).toBe(false);
+      if (first.ok) throw new Error("expected a published cleanup failure");
+      expect(first.error.cleanupResources).toEqual([directory]);
+      expect(publishedCloses).toBe(2);
+      retrying = true;
+      const outcome = await expectCancellationDuringRetry(
+        retry,
+        (signal) => witnessed.check({ task, stage: "seed", directory }, signal),
+        () => {
+          expect(publishedCloses).toBe(3);
+        },
+      );
+      expect(outcome).toMatchObject({
+        _tag: "AnalysisCancelledError",
+        operation: "check_build_task",
+        cleanupIncomplete: false,
+      });
+      closing.mockRestore();
+      const again = await witnessed.check(
+        { task, stage: "seed", directory },
+        new AbortController().signal,
+      );
+      expect(again.ok).toBe(true);
+      expect(publishedCloses).toBe(3);
+      expect(endRecording).toHaveBeenCalledTimes(1);
+    } finally {
+      retry.release();
+      closing.mockRestore();
+      committing.mockRestore();
+    }
+  },
+);
 
 const unwritable = process.getuid?.() === 0 ? [] : ["read-only folder"];
 

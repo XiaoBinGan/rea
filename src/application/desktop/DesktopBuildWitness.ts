@@ -4,7 +4,10 @@ import { z } from "zod";
 
 import { AnalysisError } from "../../domain/analysisErrorBase.js";
 import { planOutputTree } from "./DesktopOutputTree.js";
-import { AnalysisInputError } from "../../domain/analysisErrorCore.js";
+import {
+  AnalysisInputError,
+  cancelledBy,
+} from "../../domain/analysisErrorCore.js";
 import {
   parseDesktopTask,
   type desktopTaskSchema,
@@ -55,6 +58,10 @@ import {
 } from "./DesktopBuildWitnessRecord.js";
 import { errorMessage } from "../../kernel/errorMessage.js";
 import { sha256Hex } from "../../kernel/sha256Hex.js";
+import {
+  AbortedWait,
+  waitForAbortable,
+} from "../../process/AbortablePromise.js";
 
 const CHECK = "check_build_task";
 const FRESH =
@@ -344,10 +351,12 @@ export class DesktopBuildWitness {
   ): Promise<Result<WitnessSummary, AnalysisError>> {
     const published = witness.published;
     if (witness.record !== undefined && published !== undefined) {
-      const released = await retryPublishedCleanup(
-        published.error,
-        published.release,
+      const released = await waitForAbortable(
+        retryPublishedCleanup(published.error, published.release),
+        signal,
       );
+      if (released instanceof AbortedWait)
+        return err(cancelledBy(CHECK, released));
       if (!released.ok) return released;
       witness.published = undefined;
       witness.state = "saved";
