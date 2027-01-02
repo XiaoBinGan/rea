@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import { createDeferred } from "../../../tests/fixtures/deferred.js";
 import { failedInspectionDescriptor } from "../../../tests/fixtures/processInspectionCleanup.js";
 import { expect, it, vi } from "vitest";
@@ -16,6 +17,7 @@ import {
 } from "../../process/ProcessInspectionCancellation.js";
 import * as ownership from "../../process/ProcessOwnershipObservation.js";
 import { releaseOwnedCleanup } from "../../../tests/support/cleanupRelease.js";
+import { phaseGate } from "../../../tests/support/lifecycleHarness.js";
 
 const file = javaScriptWorkerSource("app.mjs", "export const observed = 1;");
 
@@ -408,6 +410,77 @@ it("joins a late inspection cleanup handoff before worker close completes", asyn
     prepare.mockRestore();
     await closing;
     await worker.close();
+  }
+});
+
+it("cancels analysis waiting for retained inspection cleanup", async () => {
+  const controller = new AbortController();
+  const reason = new Error("cancel during retained inspection cleanup");
+  const cleanup = new ProviderCleanupError(
+    "process-ownership",
+    ["retained-inspector"],
+    {},
+    { operation: "prepare_owned_process" },
+  );
+  const retry = phaseGate();
+  let closes = 0;
+  let failing = true;
+  const prepare = vi
+    .spyOn(ownership, "prepareProcessOwnershipInspection")
+    .mockImplementation(async () => {
+      if (!failing) return;
+      failing = false;
+      throw new DarwinProcessOwnershipInspectionError("helper cleanup failed", {
+        cancellation: { reason: { caller: "cancel helper preparation" } },
+        cleanupFailure: cleanup,
+        cleanupOwner: {
+          close: async () => {
+            closes += 1;
+            await retry.hold();
+            releaseOwnedCleanup(cleanup);
+          },
+        },
+      });
+    });
+  const launcher = vi.fn(async () => {
+    throw new Error("must not launch");
+  });
+  const worker = new JavaScriptAnalysisWorker(
+    { heapMb: 128, timeoutMs: 5_000 },
+    launcher,
+  );
+  let pending: ReturnType<typeof worker.analyze> | undefined;
+  try {
+    const first = await worker.analyze(file, { nodes: 100, unknowns: 100 });
+    if (first.ok) throw new Error("Expected inspection cleanup failure");
+    expect(first.error.error.cleanupIncomplete).toBe(true);
+    expect(first.error.error.cleanupResources).toContain("retained-inspector");
+    pending = worker.analyze(
+      file,
+      { nodes: 100, unknowns: 100 },
+      controller.signal,
+    );
+    await retry.reached(pending, "retained inspection cleanup retry");
+    expect(closes).toBe(1);
+    controller.abort(reason);
+    const outcome = await Promise.race([
+      pending,
+      delay(5_000, "waiting for retained cleanup" as const),
+    ]);
+    if (typeof outcome === "string") throw new Error(outcome);
+    if (outcome.ok) throw new Error("Expected cancellation during cleanup");
+    const error = primaryAnalysisError(outcome.error.error);
+    expect(error).toBeInstanceOf(AnalysisCancelledError);
+    expect(error).toMatchObject({
+      operation: "analyze_javascript_application",
+      cause: reason,
+    });
+    expect(launcher).not.toHaveBeenCalled();
+  } finally {
+    retry.release();
+    await pending?.catch(() => undefined);
+    await worker.close();
+    prepare.mockRestore();
   }
 });
 

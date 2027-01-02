@@ -59,6 +59,7 @@ import {
   AnalysisOutputError,
   AnalysisResourceConstraintError,
   cancelledBy,
+  carriedReason,
   isAborted,
 } from "../../domain/analysisErrorCore.js";
 import { fixedAllowanceOptions } from "../../domain/fixedAllowanceRemediation.js";
@@ -396,13 +397,19 @@ export class JavaScriptAnalysisWorker {
         throw new TypeError(
           "JavaScript analysis worker requires included JavaScript text",
         );
-      await this.#inspectionResources.run(async () => {
-        try {
-          await prepareProcessOwnershipInspection(signal);
-        } catch (cause: unknown) {
-          throw this.#inspectionFailure(cause);
-        }
-      });
+      await this.#inspectionResources.run(
+        async () => {
+          try {
+            await prepareProcessOwnershipInspection(signal);
+          } catch (cause: unknown) {
+            throw this.#inspectionFailure(cause);
+          }
+        },
+        signal,
+        (reason) => {
+          throw cancelledBy(OPERATION, carriedReason(reason));
+        },
+      );
       await this.#workerCleanup.retry();
       deadline = new ProviderStartupDeadline(this.limits.timeoutMs, signal);
       this.#deadline = deadline;
