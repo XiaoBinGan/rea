@@ -157,7 +157,7 @@ beforeEach(() => {
 
 const refusingRoot = (
   refusals: number,
-  onClose?: (attempt: number) => void,
+  onClose?: (attempt: number) => void | Promise<void>,
 ) => {
   const root = {
     path: "",
@@ -171,7 +171,7 @@ const refusingRoot = (
         path: runtime.path,
         close: async () => {
           root.attempts++;
-          onClose?.(root.attempts);
+          await onClose?.(root.attempts);
           if (injectingRefusals && root.attempts <= refusals)
             throw new Error("injected root close refusal");
           await runtime.close();
@@ -394,6 +394,100 @@ it("cancels EVM inspection while a retained descriptor cleanup is running", asyn
   await provider.close();
   expect(first.error.cleanupIncomplete).toBe(false);
   expect(owner.fd).toBe(-1);
+});
+
+it("cancels EVM inspection while a retained root cleanup retry is running", async () => {
+  const input = await selectedHex();
+  const retry = phaseGate<void>();
+  const root = refusingRoot(1, async (attempt) => {
+    if (attempt === 2) await retry.hold(undefined);
+  });
+  const provider = evmProvider({
+    launch: async (spawn) => {
+      const request = await workerRequest(spawn);
+      await writeFile(request.reply_path, emptyEvmoleReplyJson());
+      return runNode(
+        spawn,
+        'process.stderr.write("controlled worker complete")',
+      );
+    },
+    createRuntime: root.create,
+  });
+  const request = { path: input, encoding: "hex" } as const;
+  const first = await provider.inspect(request);
+  if (first.ok) throw new Error("Expected the first root close to fail");
+  expect(first.error.cleanupIncomplete).toBe(true);
+  expect(first.error.cleanupResources).toContain(root.path);
+  expect(root.attempts).toBe(1);
+
+  const cancelled = await expectCancellationDuringRetry(
+    retry,
+    (signal) => provider.inspect(request, { signal }),
+    () => {
+      expect(first.error.cleanupIncomplete).toBe(true);
+      expect(first.error.cleanupResources).toContain(root.path);
+      expect(root.attempts).toBe(2);
+    },
+  );
+  expect(cancelled).toBeInstanceOf(AnalysisCancelledError);
+  expect(cancelled).toMatchObject({ operation: "inspect_evm_interface" });
+
+  await provider.close();
+  expect(first.error.cleanupIncomplete).toBe(false);
+  expect(first.error.cleanupResources).toEqual([]);
+  await expect(stat(root.path)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+it("cancels EVM inspection while a retained process cleanup retry is running", async () => {
+  const input = await selectedHex();
+  const retry = phaseGate<void>();
+  const root = refusingRoot(0);
+  const provider = evmProvider({
+    launch: async (spawn) => {
+      const request = await workerRequest(spawn);
+      await writeFile(request.reply_path, emptyEvmoleReplyJson());
+      const launched = await runNode(
+        spawn,
+        'process.stderr.write("controlled worker complete")',
+      );
+      const cleanup = ownedCleanup(launched);
+      let cleanupAttempts = 0;
+      return {
+        ...launched,
+        cleanup: async () => {
+          cleanupAttempts++;
+          if (cleanupAttempts === 1)
+            throw new Error("injected retained process cleanup failure");
+          if (cleanupAttempts === 2) await retry.hold(undefined);
+          return cleanup();
+        },
+      };
+    },
+    createRuntime: root.create,
+  });
+  const request = { path: input, encoding: "hex" } as const;
+  const first = await provider.inspect(request);
+  if (first.ok) throw new Error("Expected a retained process cleanup failure");
+  expect(first.error.cleanupIncomplete).toBe(true);
+  expect(first.error.cleanupResources).toContain(root.path);
+
+  const cancelled = await expectCancellationDuringRetry(
+    retry,
+    (signal) => provider.inspect(request, { signal }),
+    () => {
+      expect(first.error.cleanupIncomplete).toBe(true);
+      expect(first.error.cleanupResources).toContain(root.path);
+      expect(root.attempts).toBe(0);
+    },
+  );
+  expect(cancelled).toBeInstanceOf(AnalysisCancelledError);
+  expect(cancelled).toMatchObject({ operation: "inspect_evm_interface" });
+
+  await provider.close();
+  expect(first.error.cleanupIncomplete).toBe(false);
+  expect(first.error.cleanupResources).toEqual([]);
+  expect(root.attempts).toBe(1);
+  await expect(stat(root.path)).rejects.toMatchObject({ code: "ENOENT" });
 });
 
 it("keeps descriptor cleanup in close aggregates until the exact file lease releases", async () => {

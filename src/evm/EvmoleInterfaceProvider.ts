@@ -1,6 +1,7 @@
 import { RetryableClose } from "../kernel/RetryableClose.js";
 import { systemCodeFromError } from "../kernel/reportedSystemCode.js";
 import { finalizedResult, runOwned } from "../providers/runOwned.js";
+import { AbortedWait, waitForAbortable } from "../process/AbortablePromise.js";
 import {
   capturedProviderOutput,
   providerResultDiagnostics,
@@ -500,8 +501,9 @@ export class EvmoleInterfaceProvider implements EvmInterfacePort {
   ): Promise<Result<EvmInterfaceExecution, AnalysisError>> {
     const { encoding } = input;
     const compilerSelection = evmCompilerSelection(input);
-    const pending = await this.#retire();
-    if (pending !== undefined) return err(pending);
+    const retired = await this.#retire(options?.signal);
+    if (retired instanceof AbortedWait) throw cancelledBy(OPERATION, retired);
+    if (retired !== undefined) return err(retired);
     let root: Pick<PrivateRuntimeRoot, "path" | "close"> | undefined;
     let rootLease: AnalysisCleanupLease | undefined;
     let processOwner: ProviderProcessSupervisor | undefined;
@@ -1415,12 +1417,24 @@ export class EvmoleInterfaceProvider implements EvmInterfacePort {
     );
   }
 
-  async #retire(): Promise<ProviderCleanupError | undefined> {
+  #retire(): Promise<ProviderCleanupError | undefined>;
+  #retire(
+    signal: AbortSignal,
+  ): Promise<ProviderCleanupError | AbortedWait | undefined>;
+  #retire(
+    signal: AbortSignal | undefined,
+  ): Promise<ProviderCleanupError | AbortedWait | undefined>;
+  async #retire(
+    signal?: AbortSignal,
+  ): Promise<ProviderCleanupError | AbortedWait | undefined> {
+    if (signal?.aborted) return new AbortedWait(signal.reason);
     const pending = this.#pendingCleanup;
     if (pending === undefined) return undefined;
     if (pending.process !== undefined) {
+      const lease = pending.process;
       try {
-        await pending.process.release();
+        const released = await waitForAbortable(lease.release(), signal);
+        if (released instanceof AbortedWait) return released;
       } catch (cause: unknown) {
         const failure = evmCleanupFailure(
           pending.input,
@@ -1428,7 +1442,7 @@ export class EvmoleInterfaceProvider implements EvmInterfacePort {
           [
             ...new Set([
               ...(pending.root === undefined ? [] : [pending.root.owner.path]),
-              ...(pending.process.cleanupResources ?? []),
+              ...(lease.cleanupResources ?? []),
             ]),
           ],
           errorMessage(cause),
@@ -1437,10 +1451,7 @@ export class EvmoleInterfaceProvider implements EvmInterfacePort {
         );
         bindEvmCleanupOwners(
           failure,
-          [
-            pending.process,
-            ...(pending.root === undefined ? [] : [pending.root.lease]),
-          ],
+          [lease, ...(pending.root === undefined ? [] : [pending.root.lease])],
           pending.result.ok ? undefined : pending.result.error,
         );
         return failure;
@@ -1449,8 +1460,10 @@ export class EvmoleInterfaceProvider implements EvmInterfacePort {
     }
     if (pending.root !== undefined) {
       const { owner: root, lease } = pending.root;
+      if (signal?.aborted) return new AbortedWait(signal.reason);
       try {
-        await lease.release();
+        const released = await waitForAbortable(lease.release(), signal);
+        if (released instanceof AbortedWait) return released;
         pending.root = undefined;
       } catch (cause: unknown) {
         const failure = evmCleanupFailure(
