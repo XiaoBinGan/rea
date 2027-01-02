@@ -313,7 +313,7 @@ const requireEngineArchive = async (
 ): Promise<void> => {
   const operation = options.operation ?? "inspect_jadx_configuration";
   try {
-    await options.resourceOwner.run(() =>
+    const inspectArchive = () =>
       withArtifactRegularFile(
         jar,
         {
@@ -364,8 +364,8 @@ const requireEngineArchive = async (
             throw archiveInspectionFailure(jar, cause);
           }
         },
-      ),
-    );
+      );
+    await options.resourceOwner.run(inspectArchive, options.signal);
   } catch (cause: unknown) {
     if (cause instanceof ArtifactFileCleanupFailure) {
       const physical = cause.fileCleanupFailure;
