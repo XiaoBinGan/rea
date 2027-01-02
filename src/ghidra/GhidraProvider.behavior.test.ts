@@ -119,6 +119,7 @@ import {
 import {
   AnalysisArtifactChangedError,
   AnalysisCancelledError,
+  OwnerCancellation,
 } from "../domain/analysisErrorCore.js";
 import type { GhidraInstallationHost } from "./GhidraInstallation.js";
 import {
@@ -8051,6 +8052,65 @@ it.each(["retry", "physical", "cleanup", "close"] as const)(
       denyCleanup = false;
       expect((await ghidra.closeOwnedResources()).ok).toBe(true);
     }
+  },
+);
+
+it.each(["readiness", "profile"] as const)(
+  "cancels %s admission waiting for an in-flight provider close",
+  async (caller) => {
+    const javaInspection = phaseGate();
+    const base = installationHost();
+    let inspections = 0;
+    const ghidra = provider({
+      ...base,
+      probeJava: async (command, environment, options) => {
+        if (inspections++ === 0) await javaInspection.hold();
+        return base.probeJava(command, environment, options);
+      },
+    });
+    const target = executableTarget("elf", "x86_64");
+    const first = ghidra.resolveAnalysisProfile(target);
+    await javaInspection.reached(first, "Java inspection");
+    const closing = ghidra.closeOwnedResources();
+    const controller = new AbortController();
+    const reason = { request: "caller left during provider close" };
+    const waiting =
+      caller === "readiness"
+        ? ghidra.inspectAvailability({ signal: controller.signal })
+        : ghidra.resolveAnalysisProfile(target, { signal: controller.signal });
+    const waitingOutcome = waiting.then(
+      (value) => ({ kind: "returned" as const, value }),
+      (cause: unknown) => ({ kind: "rejected" as const, cause }),
+    );
+    await setImmediate();
+    controller.abort(reason);
+    const outcome = await waitingOutcome;
+    if (outcome.kind === "rejected") {
+      expect(outcome.cause).toMatchObject({
+        _tag: "AnalysisCancelledError",
+        operation: "ghidra:inspection",
+        cause: reason,
+      });
+    } else {
+      expect(outcome.value).toMatchObject({
+        ok: false,
+        error: {
+          _tag: "AnalysisCancelledError",
+          operation: "open_binary",
+          cause: reason,
+        },
+      });
+    }
+    javaInspection.release();
+    await expect(first).resolves.toMatchObject({
+      ok: false,
+      error: {
+        _tag: "AnalysisCancelledError",
+        cause: OwnerCancellation.startupOwnerClosed,
+      },
+    });
+    expect(await closing).toEqual({ ok: true, value: null });
+    expect((await ghidra.inspectAvailability()).status).toBe("available");
   },
 );
 

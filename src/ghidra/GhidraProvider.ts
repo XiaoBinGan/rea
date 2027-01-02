@@ -32,6 +32,7 @@ import {
   bindArtifactFileCleanup,
 } from "../resources/index.js";
 import { SharedStartupAttempt } from "../process/SharedStartupAttempt.js";
+import { AbortedWait, waitForAbortable } from "../process/AbortablePromise.js";
 import { snapshotEnvironment } from "../process/snapshotEnvironment.js";
 import type {
   AnalysisClient,
@@ -728,7 +729,9 @@ export class GhidraProvider implements AnalysisProviderCandidate {
     callerSignal?: AbortSignal,
   ): Promise<T> {
     if (this.#closing !== undefined) {
-      const closed = await this.#closing;
+      const closed = await waitForAbortable(this.#closing, callerSignal);
+      if (closed instanceof AbortedWait)
+        throw cancelledBy("ghidra:inspection", closed);
       if (!closed.ok) throw closed.error;
     }
     const signal =
