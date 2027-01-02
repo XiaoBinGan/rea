@@ -178,8 +178,9 @@ interface SessionRelease {
 const release = async (
   spawned: SpawnedOwnedProviderProcess,
   supervisor: ProviderProcessSupervisor,
+  signal: AbortSignal,
 ): Promise<SessionRelease> => {
-  const inspected = await supervisor.retryInspectionCleanup();
+  const inspected = await supervisor.retryInspectionCleanup(signal);
   let launchGroupSignalled = false;
   if (inspected.ok) {
     const termination = await terminateTokenOwnedProcesses(
@@ -196,14 +197,14 @@ const release = async (
     spawned.process.kill("SIGTERM");
     await supervisor.waitForExit(TERMINATION_GRACE_MS);
   }
-  let stopped = await supervisor.stop();
+  let stopped = await supervisor.stop({ signal });
   let inspectionCleanup = inspected.ok
     ? stopped.status === "incomplete"
       ? stopped.inspectionCleanup
       : undefined
     : inspected.error;
   if (stopped.status === "incomplete") {
-    stopped = await supervisor.stop();
+    stopped = await supervisor.stop({ signal });
     if (inspectionCleanup === undefined && stopped.status === "incomplete")
       inspectionCleanup = stopped.inspectionCleanup;
   }
@@ -310,7 +311,7 @@ export const runDesktopSession = async (
   let endReason: DesktopSession["end_reason"];
   let releaseResult: SessionRelease;
   let released: Promise<SessionRelease> | undefined;
-  const releaseOnce = () => (released ??= release(spawned, supervisor));
+  const releaseOnce = () => (released ??= release(spawned, supervisor, signal));
   try {
     await trackProcess(observations, spawned.ownership.leaderPid, signal);
     endReason = await watch(plan, observations, supervisor, signal);

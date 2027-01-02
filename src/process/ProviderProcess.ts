@@ -43,6 +43,7 @@ import {
   type RuntimeExhaustion,
 } from "./RuntimeExhaustion.js";
 import { isStrictUtf8 } from "../domain/strictUtf8.js";
+import { AbortedWait, waitForAbortable } from "./AbortablePromise.js";
 import { errorMessage } from "../kernel/errorMessage.js";
 
 const DEFAULT_TERMINATION_GRACE_MS = 250;
@@ -222,6 +223,7 @@ export interface ProviderProcessStopOptions {
   readonly terminationGraceMs?: number;
   readonly killGraceMs?: number;
   readonly termination?: ProcessTerminationPolicy;
+  readonly signal?: AbortSignal;
 }
 
 export interface ProviderProcessInspectionCleanup {
@@ -718,15 +720,17 @@ export class ProviderProcessSupervisor {
     }
   }
 
-  async #retryInspectionCleanup(): Promise<void> {
+  async #retryInspectionCleanup(signal?: AbortSignal): Promise<void> {
     for (const [key, retained] of this.#inspectionCleanup) {
       const owner =
         retained.failure instanceof DarwinProcessOwnershipInspectionError
           ? retained.failure.cleanupOwner
           : retained.failure.owner;
       if (owner === undefined) continue;
+      if (signal?.aborted === true) return;
       try {
-        await owner.close();
+        const closed = await waitForAbortable(owner.close(), signal);
+        if (closed instanceof AbortedWait) return;
         this.#inspectionCleanup.delete(key);
       } catch (cause: unknown) {
         retained.cause = cause;
@@ -742,10 +746,10 @@ export class ProviderProcessSupervisor {
     };
   }
 
-  async retryInspectionCleanup(): Promise<
-    Result<void, ProviderProcessInspectionCleanup>
-  > {
-    await this.#retryInspectionCleanup();
+  async retryInspectionCleanup(
+    signal?: AbortSignal,
+  ): Promise<Result<void, ProviderProcessInspectionCleanup>> {
+    await this.#retryInspectionCleanup(signal);
     return this.#inspectionCleanup.size === 0
       ? ok(undefined)
       : err(this.#inspectionCleanupSnapshot());
@@ -845,7 +849,7 @@ export class ProviderProcessSupervisor {
   ): Promise<ProviderProcessStopResult> {
     try {
       if (!this.launch.ownsProcessLifetime) return { status: "not-owned" };
-      await this.#retryInspectionCleanup();
+      await this.#retryInspectionCleanup(options.signal);
       if (this.#inspectionCleanup.size > 0)
         return this.#inspectionStopFailure(
           [...this.#inspectionCleanup.values()]
