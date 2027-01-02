@@ -1,6 +1,7 @@
 import { addAbortListener } from "node:events";
 import { isMissingPathError } from "../filesystem/isMissingPathError.js";
 import {
+  RegularFileOperationCancelled,
   regularFileState,
   sameRegularFileState,
   type RegularFileState,
@@ -72,6 +73,7 @@ import {
   type KunaExportStatus,
 } from "./KunaProjectExport.js";
 import type { ProviderProcessSupervisor } from "../process/ProviderProcess.js";
+import { AbortedWait, waitForAbortable } from "../process/AbortablePromise.js";
 import type { KunaProcessLauncher } from "./KunaCommand.js";
 import { KUNA_PROVIDER_ID } from "./KunaRelease.js";
 import { releaseProducerIdentity } from "../filesystem/ProducerIdentity.js";
@@ -295,7 +297,9 @@ export class KunaProjectCache {
         userMessage:
           "Kuna cache lookup requires a content-addressed project key",
       });
-    await this.#retryHashFiles(key);
+    const retried = await waitForAbortable(this.#retryHashFiles(key), signal);
+    if (retried instanceof AbortedWait)
+      throw new RegularFileOperationCancelled(retried.carried);
     const cleanup = this.#cleanupResult(this.#hashCleanupFailures(key));
     if (!cleanup.ok) throw cleanup.error;
     let root: string;

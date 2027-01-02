@@ -14,6 +14,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { basename, dirname, join, relative } from "node:path";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { PRODUCT_IDENTITY } from "../../../../src/identity.js";
 
 import { expect, onTestFinished, test, vi } from "vitest";
@@ -30,6 +31,7 @@ import { processHasStopped } from "../../../support/process/observePosixProcess.
 import { phaseGate } from "../../../support/lifecycleHarness.js";
 import { OwnedFileHandle } from "../../../../src/filesystem/OwnedFileHandle.js";
 import { RegularFileCleanupFailure } from "../../../../src/filesystem/OwnedRegularFile.js";
+import { RegularFileOperationCancelled } from "../../../../src/filesystem/RegularFile.js";
 import * as stableFileHash from "../../../../src/filesystem/StableFileHash.js";
 import { ProviderCleanupError } from "../../../../src/domain/providerCleanupError.js";
 import type { AnalysisError } from "../../../../src/domain/analysisErrorBase.js";
@@ -1463,5 +1465,61 @@ it("separates equal target bytes whose native basenames change the export", asyn
     expect(await callsOf(kuna, "decompile-project")).toHaveLength(2);
   } finally {
     expect((await reopened.close()).ok).toBe(true);
+  }
+});
+
+it("returns the caller's cancellation while a retained hash descriptor retry cannot close", async () => {
+  const { installation, cache, target, publish } = await fixture(
+    "rea-kuna-cache-lookup-retained-cancel-",
+  );
+  const built = await publish(await target("program"));
+  const warmCache = newCache(installation);
+  const retry = phaseGate();
+  const closeCause = new Error("initial descriptor close failure");
+  let attempts = 0;
+  const close = interceptFileCloses(({ close }) => {
+    attempts += 1;
+    if (attempts === 1) return Promise.reject(closeCause);
+    return retry.hold().then(() => close());
+  });
+  const controller = new AbortController();
+  const reason = {
+    caller: "cancel lookup while a retained hash descriptor closes",
+  };
+  let pending: Promise<unknown> | undefined;
+  try {
+    await expect(warmCache.lookup(built.key)).rejects.toMatchObject({
+      cleanupIncomplete: true,
+      cause: expect.any(RegularFileCleanupFailure),
+    });
+    expect(warmCache.hasPendingCleanup).toBe(true);
+    pending = warmCache.lookup(built.key, controller.signal);
+    await retry.reached(pending, "retained hash descriptor retry");
+    controller.abort(reason);
+    const outcome = await Promise.race([
+      pending.then(
+        (value) => ({ kind: "resolved" as const, value }),
+        (cause: unknown) => ({ kind: "rejected" as const, cause }),
+      ),
+      nextTurn("waiting for retained hash descriptor cleanup"),
+    ]);
+    if (typeof outcome === "string") throw new Error(outcome);
+    expect(outcome).toMatchObject({
+      kind: "rejected",
+      cause: expect.any(RegularFileOperationCancelled),
+    });
+    if (outcome.kind !== "rejected") throw new Error("Expected rejection");
+    expect(outcome.cause).toMatchObject({ reason });
+    expect(warmCache.hasPendingCleanup).toBe(true);
+  } finally {
+    retry.release();
+    await pending?.catch(() => undefined);
+    close.mockRestore();
+    expect(await warmCache.lookup(built.key)).toMatchObject({
+      key: built.key,
+    });
+    expect(warmCache.hasPendingCleanup).toBe(false);
+    expect(await warmCache.close()).toEqual({ ok: true, value: null });
+    await cache.close();
   }
 });
