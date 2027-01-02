@@ -532,7 +532,8 @@ export class CutterBridgeClient {
         },
       );
       await this.#recoverCompletedCommands(descriptor, input.signal);
-      await this.#retryPendingAcknowledgements(descriptor);
+      assertBridgeActive(input.signal, "cutter_command");
+      await this.#retryPendingAcknowledgements(descriptor, input.signal);
       assertBridgeActive(input.signal, "cutter_command");
       let completionToken: string | undefined;
       let rawResponse: unknown;
@@ -755,6 +756,7 @@ export class CutterBridgeClient {
   async #acknowledgeCompletion(
     descriptor: z.infer<typeof descriptorSchema>,
     requestId: string,
+    signal?: AbortSignal,
   ): Promise<boolean> {
     try {
       const raw = await this.#request(
@@ -763,6 +765,7 @@ export class CutterBridgeClient {
           kind: "ack",
           request_id: requestId,
         }),
+        signal,
       );
       const acknowledged = acknowledgementSchema.safeParse(raw);
       if (!acknowledged.success)
@@ -786,16 +789,19 @@ export class CutterBridgeClient {
 
   async #retryPendingAcknowledgements(
     descriptor: z.infer<typeof descriptorSchema>,
+    signal?: AbortSignal,
   ): Promise<void> {
     const pending = this.#pendingAcknowledgements.get(descriptor.session_id);
     if (pending === undefined) return;
     for (const requestId of pending) {
-      if (!(await this.#acknowledgeCompletion(descriptor, requestId)))
+      if (!(await this.#acknowledgeCompletion(descriptor, requestId, signal))) {
+        assertBridgeActive(signal, "cutter_command");
         throw new AnalysisCapabilityUnavailableError(
           "cutter",
           "cutter_command",
           "A retained Cutter completion receipt could not be acknowledged; no new command was sent.",
         );
+      }
     }
   }
 
