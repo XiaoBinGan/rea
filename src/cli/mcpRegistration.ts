@@ -39,6 +39,11 @@ import {
   type McpRegistrationReport,
 } from "../contracts/mcpRegistration.js";
 import type { AnalysisError } from "../domain/analysisErrorBase.js";
+import {
+  AnalysisCancelledError,
+  cancelledBy,
+  carriedReason,
+} from "../domain/analysisErrorCore.js";
 import { projectAnalysisError } from "../domain/analysisErrorProjection.js";
 import {
   parseClientRegistrationCommand,
@@ -296,41 +301,51 @@ const executeRegistration = async (
 ): Promise<void> => {
   const resources = (retainedResources ??= new ArtifactResourceScope());
   const outcomes = await resources
-    .run(async () => {
-      const { platform } = HOST_PLATFORM;
-      const targets = await resolveMcpRegistrationClients(
-        {
-          agents: request.agents,
-          global: request.global,
-          cwd: process.cwd(),
-          home: homeDirectoryFromEnvironment(environment, platform),
-          platform,
-          environment,
-          signal,
-        },
-        resources,
-      );
-      if (!targets.ok) {
-        await presentation.validation(
-          targets.error.message,
-          "agent",
-          targets.error,
+    .run(
+      async () => {
+        const { platform } = HOST_PLATFORM;
+        const targets = await resolveMcpRegistrationClients(
+          {
+            agents: request.agents,
+            global: request.global,
+            cwd: process.cwd(),
+            home: homeDirectoryFromEnvironment(environment, platform),
+            platform,
+            environment,
+            signal,
+          },
+          resources,
         );
+        if (!targets.ok) {
+          await presentation.validation(
+            targets.error.message,
+            "agent",
+            targets.error,
+          );
+          return undefined;
+        }
+        return {
+          targets: targets.value,
+          outcomes: await registerMcpClients(
+            targets.value,
+            request.launcher,
+            signal,
+            resources,
+            platform,
+            environment,
+          ),
+        };
+      },
+      signal,
+      (reason) => {
+        throw cancelledBy("MCP registration selection", carriedReason(reason));
+      },
+    )
+    .catch(async (cause: unknown) => {
+      if (cause instanceof AnalysisCancelledError) {
+        await presentation.validation(cause.message, "agent", cause);
         return undefined;
       }
-      return {
-        targets: targets.value,
-        outcomes: await registerMcpClients(
-          targets.value,
-          request.launcher,
-          signal,
-          resources,
-          platform,
-          environment,
-        ),
-      };
-    })
-    .catch(async (cause: unknown) => {
       if (!(cause instanceof ArtifactReaderFailure)) throw cause;
       const error = new ConfigurationError(
         "Registration cannot continue until retained resource cleanup completes.",
