@@ -25,6 +25,7 @@ import { ownedJsonValueSchema, type JsonValue } from "../domain/jsonValue.js";
 import { ProviderAdapterError } from "../domain/providerAdapterError.js";
 import { ProviderCleanupError } from "../domain/providerCleanupError.js";
 import { err, ok, type Result } from "../domain/result.js";
+import { AbortedWait, waitForAbortable } from "../process/AbortablePromise.js";
 import type { BinaryNinjaConfiguration } from "./BinaryNinjaConfiguration.js";
 import type {
   BinaryNinjaMcpConnection,
@@ -122,14 +123,37 @@ export class BinaryNinjaSessionClient implements AnalysisClient {
     parameters: Readonly<Record<string, JsonValue>>,
     options?: ExecutionOptions,
   ) {
-    const call = this.#tail.then(() =>
-      this.#execute(operation, parameters, options),
+    const predecessor = this.#tail;
+    let release: () => void = () => {};
+    this.#tail = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    return this.#executeTurn(
+      operation,
+      parameters,
+      options,
+      predecessor,
+      release,
     );
-    this.#tail = call.then(
-      () => undefined,
-      () => undefined,
-    );
-    return call;
+  }
+
+  async #executeTurn(
+    operation: AnalysisOperation,
+    parameters: Readonly<Record<string, JsonValue>>,
+    options: ExecutionOptions | undefined,
+    predecessor: Promise<void>,
+    release: () => void,
+  ) {
+    const ready = await waitForAbortable(predecessor, options?.signal);
+    if (ready instanceof AbortedWait) {
+      void predecessor.then(release, release);
+      return err(cancelledBy(operation, ready));
+    }
+    try {
+      return await this.#execute(operation, parameters, options);
+    } finally {
+      release();
+    }
   }
 
   #executionRefusal(

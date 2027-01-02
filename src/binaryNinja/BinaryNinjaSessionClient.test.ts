@@ -18,6 +18,7 @@ import { jsonObjectSchema } from "../domain/jsonValue.js";
 import { ProviderAdapterError } from "../domain/providerAdapterError.js";
 import { ProviderCleanupError } from "../domain/providerCleanupError.js";
 import { projectAnalysisError } from "../domain/analysisErrorProjection.js";
+import { createDeferred } from "../../tests/fixtures/deferred.js";
 import type { BinaryNinjaConfiguration } from "./BinaryNinjaConfiguration.js";
 import { BINARY_NINJA_XREF_LIMITATION } from "./BinaryNinjaProviderCapabilities.js";
 import { BinaryNinjaSessionClient } from "./BinaryNinjaSessionClient.js";
@@ -145,6 +146,51 @@ it.each([
     }
   },
 );
+
+describe("Binary Ninja serial admission", () => {
+  it("cancels a queued request while an earlier request is still running", async () => {
+    const { client, producer } = await fixture();
+    const gate = createDeferred<void>();
+    const entered = createDeferred<void>();
+    const original = producer.call.bind(producer);
+    producer.call = async (name, args) => {
+      if (name === "bn_function_list") {
+        entered.resolve();
+        await gate.promise;
+      }
+      return original(name, args);
+    };
+    const first = client.execute("list_procedures", {});
+    await entered.promise;
+    const controller = new AbortController();
+    const reason = { caller: "stop waiting for the earlier request" };
+    const second = client.execute("health", {}, { signal: controller.signal });
+    const observation: { result?: Awaited<typeof second> } = {};
+    void second.then((result) => {
+      observation.result = result;
+    });
+    const callsBeforeAbort = producer.calls.length;
+    try {
+      controller.abort(reason);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      const observed = observation.result;
+      expect(observed).toBeDefined();
+      if (observed === undefined) throw new Error("Expected cancellation");
+      expect(observed.ok).toBe(false);
+      if (observed.ok) throw new Error("Expected cancellation");
+      expect(observed.error).toBeInstanceOf(AnalysisCancelledError);
+      expect(observed.error.cause).toBe(reason);
+      expect(producer.calls).toHaveLength(callsBeforeAbort);
+      gate.resolve();
+      expect((await first).ok).toBe(true);
+      expect((await client.execute("health", {})).ok).toBe(true);
+    } finally {
+      gate.resolve();
+      await first;
+      expect((await client.close()).ok).toBe(true);
+    }
+  });
+});
 
 describe("Binary Ninja target binding", () => {
   it("retains the original view fields in evidence alongside validated addresses", async () => {
