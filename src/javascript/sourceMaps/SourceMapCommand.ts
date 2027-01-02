@@ -186,7 +186,11 @@ export const runSourceMapCommand = async (
   const previous = session?.codec;
   if (session !== undefined) session.codec = undefined;
   if (previous !== undefined && !previous.canReuse(limits)) {
-    const cleanup = await previous.close();
+    const cleanup = await waitForAbortable(previous.close(), options?.signal);
+    if (cleanup instanceof AbortedWait) {
+      retainedCleanup.owner = previous;
+      return err(cancelledBy(OPERATION, cleanup));
+    }
     if (cleanup !== undefined) {
       retainedCleanup.owner = previous;
       return err(

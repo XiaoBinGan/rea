@@ -687,3 +687,64 @@ it("releases a session codec acquired after cancellation and can decode again", 
   expect((await decoder.trace(input)).ok).toBe(true);
   expect(launches).toBe(2);
 });
+
+it("cancels a trace waiting for the replaced session codec runtime to close", async () => {
+  const closing = phaseGate();
+  let closed = false;
+  const roots: string[] = [];
+  let launches = 0;
+  const decoder = new SourceMapDecoder(
+    {
+      launcher: (options) => {
+        launches += 1;
+        return launchSessionFixture(options);
+      },
+      createRuntime: async () => {
+        const root = await PrivateRuntimeRoot.create({
+          prefix: "rea-source-map-replace-close-test-",
+        });
+        roots.push(root.path);
+        return {
+          path: root.path,
+          close: async () => {
+            if (!closed) await closing.hold();
+            await root.close();
+            closed = true;
+          },
+        };
+      },
+    },
+    true,
+  );
+  try {
+    const first = await decoder.trace(input);
+    if (!first.ok) throw new Error("expected the session codec to answer");
+    const controller = new AbortController();
+    const reason = { caller: "cancel while the replaced codec runtime closes" };
+    const replaced = decoder.trace(
+      { ...input, limits: { codec_heap_mib: 160 } },
+      { signal: controller.signal },
+    );
+    await closing.reached(replaced, "replaced codec runtime close");
+    controller.abort(reason);
+    const cancelled = await Promise.race([
+      replaced,
+      nextTurn("still waiting for the replaced codec runtime close" as const),
+    ]);
+    if (
+      cancelled === "still waiting for the replaced codec runtime close" ||
+      cancelled.ok
+    )
+      throw new Error(
+        "Expected cancellation while the replaced codec runtime closes",
+      );
+    expect(cancelled.error).toBeInstanceOf(AnalysisCancelledError);
+    expect(cancelled.error.cause).toBe(reason);
+    expect(launches).toBe(1);
+    expect(roots).toHaveLength(1);
+  } finally {
+    closing.release();
+    await decoder.close();
+  }
+  await expect(access(roots[0]!)).rejects.toMatchObject({ code: "ENOENT" });
+});
