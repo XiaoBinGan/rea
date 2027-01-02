@@ -37,6 +37,9 @@ export const createArtifactProducerFaults = ({
   let mayStopDecoder = mode !== "process-cleanup";
   const acquired = createDeferred<void>();
   const release = createDeferred<void>();
+  const cleanupEntered = createDeferred<void>();
+  const releaseCleanup = createDeferred<void>();
+  let cleanupAttempts = 0;
 
   const launcher: typeof spawnOwnedProviderProcess = async (input) => {
     calls++;
@@ -110,6 +113,11 @@ export const createArtifactProducerFaults = ({
       close: async () => {
         if (mode === "close-abort")
           controller.abort({ request: "cancel during workspace close" });
+        cleanupAttempts += 1;
+        if (mode === "cleanup-gate" && cleanupAttempts === 2) {
+          cleanupEntered.resolve();
+          await releaseCleanup.promise;
+        }
         if (!mayClean) throw new Error("cleanup fixture failure");
         await root.close();
       },
@@ -142,9 +150,11 @@ export const createArtifactProducerFaults = ({
       calls: () => calls,
       acquired: acquired.promise,
       release: () => release.resolve(),
+      cleanupEntered: cleanupEntered.promise,
       allowCleanup: () => {
         mayClean = true;
         mayStopDecoder = true;
+        releaseCleanup.resolve();
       },
     },
   };

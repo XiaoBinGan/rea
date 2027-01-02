@@ -1,4 +1,5 @@
 import { join } from "node:path";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { describe, expect, it } from "vitest";
 import { PacketCaptureService } from "../../../src/application/captures/PacketCaptureService.js";
 import { SignalRecordingService } from "../../../src/application/signals/SignalRecordingService.js";
@@ -335,6 +336,35 @@ describe.each([captures, signals])("$tool recording producer", (producer) => {
     f.allowCleanup();
     await f.service.close();
     expect(error.cleanupIncomplete).toBe(false);
+  });
+
+  it("cancels the next run while retained workspace cleanup is still in flight", async () => {
+    const f = await producer.open("cleanup-gate", true);
+    const first = expectResultError(await f.run());
+    expect(first.cleanupIncomplete).toBe(true);
+    const waiting = new AbortController();
+    const reason = new Error("Cancelled while workspace cleanup runs");
+    const second = f.run({ signal: waiting.signal });
+    await f.cleanupEntered;
+    waiting.abort(reason);
+    const outcome = await Promise.race([
+      second,
+      nextTurn("waiting for retained workspace cleanup" as const),
+    ]);
+    if (typeof outcome === "string") throw new Error(outcome);
+    expect(outcome).toMatchObject({
+      ok: false,
+      error: {
+        _tag: "AnalysisCancelledError",
+        operation: producer.operation,
+        cause: reason,
+      },
+    });
+    expect(await f.workspaces()).not.toEqual([]);
+    f.allowCleanup();
+    expect(await f.run()).toMatchObject({ ok: true });
+    expect(first.cleanupIncomplete).toBe(false);
+    expect(await f.workspaces()).toEqual([]);
   });
 
   it("releases a retained decoder process cleanup before the next run completes", async () => {

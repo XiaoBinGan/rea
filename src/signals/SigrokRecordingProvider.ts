@@ -81,6 +81,7 @@ import {
   signalRecordingSchema,
 } from "../domain/signals/signalRecording.js";
 import { err, ok, type Result } from "../domain/result.js";
+import { AbortedWait, waitForAbortable } from "../process/AbortablePromise.js";
 import { runOwnedCommand } from "../process/OwnedCommand.js";
 import { PrivateRuntimeRoot } from "../process/PrivateRuntimeRoot.js";
 
@@ -170,7 +171,12 @@ export class SigrokRecordingProvider implements SignalRecordingPort {
     try {
       if (isAborted(options?.signal))
         throw cancelledBy(operation, options.signal);
-      await this.#resources.release();
+      const released = await waitForAbortable(
+        this.#resources.release(),
+        options?.signal,
+      );
+      if (released instanceof AbortedWait)
+        return err(cancelledBy(operation, released));
       if (!output.ok) throw output.error;
       if (!sigrokHostSupported(this.platform))
         throw sigrokUnsupportedHostError(operation);

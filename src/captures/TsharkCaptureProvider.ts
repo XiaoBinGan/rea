@@ -87,6 +87,7 @@ import {
 } from "../domain/captures/packetCapture.js";
 import { err, ok, type Result } from "../domain/result.js";
 import { ParseFailureError } from "../domain/parseFailure.js";
+import { AbortedWait, waitForAbortable } from "../process/AbortablePromise.js";
 import { runOwnedCommand } from "../process/OwnedCommand.js";
 import { PrivateRuntimeRoot } from "../process/PrivateRuntimeRoot.js";
 import {
@@ -200,7 +201,12 @@ export class TsharkCaptureProvider implements PacketCapturePort {
     try {
       if (isAborted(options?.signal))
         throw cancelledBy(operation, options.signal);
-      await this.#resources.release();
+      const released = await waitForAbortable(
+        this.#resources.release(),
+        options?.signal,
+      );
+      if (released instanceof AbortedWait)
+        return err(cancelledBy(operation, released));
       if (output?.ok === false) throw output.error;
       if (!tsharkHostSupported(this.platform))
         throw new Error(
