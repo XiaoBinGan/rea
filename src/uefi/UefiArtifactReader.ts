@@ -35,6 +35,7 @@ import {
   streamChunkToBuffer,
 } from "../resources/index.js";
 import { RetryableClose } from "../kernel/RetryableClose.js";
+import { AbortedWait, waitForAbortable } from "../process/AbortablePromise.js";
 
 const volumePath = (offset: number): string => `firmware-volume-${hex(offset)}`;
 
@@ -69,7 +70,7 @@ export class UefiArtifactReader implements ArtifactReader {
     signal?: AbortSignal,
     options?: ArtifactTraversalOptions,
   ): AsyncIterable<ArtifactEntry> {
-    const source = await this.#ensureSource();
+    const source = await this.#ensureSource(signal);
     if (this.#closed)
       throw new ArtifactReaderFailure(
         "unavailable",
@@ -335,7 +336,7 @@ export class UefiArtifactReader implements ArtifactReader {
         `Invalid UEFI FFS byte range: ${entry.path}`,
         { integrityCheck: "entry-metadata" },
       );
-    const source = await this.#ensureSource();
+    const source = await this.#ensureSource(signal);
     if (this.#closed)
       throw new ArtifactReaderFailure(
         "unavailable",
@@ -435,15 +436,23 @@ export class UefiArtifactReader implements ArtifactReader {
     }
   }
 
-  async #ensureSource(): Promise<StableRegularFileDescriptor> {
+  async #ensureSource(
+    signal?: AbortSignal,
+  ): Promise<StableRegularFileDescriptor> {
     if (this.#closed)
       throw new ArtifactReaderFailure(
         "unavailable",
         "UEFI flash image reader is closed",
       );
     if (this.#source !== undefined) return this.#source;
-    this.#pendingSource ??= this.#acquireSource();
-    const source = await this.#pendingSource;
+    const pending = (this.#pendingSource ??= this.#acquireSource());
+    const source = await waitForAbortable(pending, signal);
+    if (source instanceof AbortedWait)
+      throw new ArtifactReaderFailure(
+        "cancelled",
+        "UEFI flash image read cancelled",
+        { cause: source.carried },
+      );
     if (this.#closed)
       throw new ArtifactReaderFailure(
         "unavailable",

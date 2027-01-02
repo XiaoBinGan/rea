@@ -12,6 +12,7 @@ import {
   buildFv,
   buildImage,
 } from "../../tests/fixtures/uefiImage.js";
+import { phaseGate } from "../../tests/support/lifecycleHarness.js";
 import { createTestTempDirectory } from "../../tests/fixtures/temporaryDirectory.js";
 import type {
   ArtifactEntry,
@@ -24,6 +25,24 @@ import { parseBinaryTarget } from "../application/BinaryTargetResolver.js";
 import { pe } from "../domain/binaryTarget.fixture.js";
 import { minimalElfImage } from "../../tests/fixtures/nativeHeaders.js";
 import { scanCanonicalArtifactInventory } from "../../tests/fixtures/artifactInventory.js";
+
+const regularFileHold = vi.hoisted(() => ({
+  open: undefined as undefined | (() => Promise<void>),
+}));
+
+vi.mock("../filesystem/RegularFile.js", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../filesystem/RegularFile.js")>();
+  return {
+    ...actual,
+    openRegularFile: async (
+      ...args: Parameters<typeof actual.openRegularFile>
+    ) => {
+      await regularFileHold.open?.();
+      return actual.openRegularFile(...args);
+    },
+  };
+});
 
 const DRIVER_GUID = "9e21fd93-9c72-4c15-8c4b-e77f9db8d4d2";
 
@@ -271,6 +290,48 @@ it.each([
     await reader.close();
     await source.handle.close();
   }
+});
+
+it("cancels an entry scan waiting for the in-flight source acquisition", async () => {
+  const reader = new UefiArtifactReader(await writeImage(buildReaderImage()));
+  const acquisition = phaseGate();
+  regularFileHold.open = () => acquisition.hold();
+  const first = collectEntries(reader);
+  const controller = new AbortController();
+  const reason = { requested: "stop while the image source opens" };
+  const secondEntries: ArtifactEntry[] = [];
+  const second = (async () => {
+    for await (const entry of reader.entries(controller.signal))
+      secondEntries.push(entry);
+  })();
+  onTestFinished(async () => {
+    regularFileHold.open = undefined;
+    acquisition.release();
+    await reader.close();
+  });
+  await acquisition.reached(first, "UEFI source acquisition");
+  controller.abort(reason);
+  const settled = await Promise.race([
+    second.then(
+      () => ({ kind: "resolved" as const }),
+      (cause: unknown) => ({ kind: "failed" as const, cause }),
+    ),
+    new Promise<{ readonly kind: "waiting" }>((resolve) =>
+      setImmediate(() => resolve({ kind: "waiting" })),
+    ),
+  ]);
+  expect(settled).toMatchObject({
+    kind: "failed",
+    cause: {
+      reason: "cancelled",
+      cancellation: { reason },
+    },
+  });
+  expect(secondEntries).toEqual([]);
+  acquisition.release();
+  const entries = await first;
+  expect(entries.length).toBeGreaterThan(0);
+  expect(await collectEntries(reader)).toEqual(entries);
 });
 
 it("bounds aggregate block-map retention and reports the unvisited volume", async () => {
