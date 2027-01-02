@@ -23,6 +23,7 @@ import {
 import { createTestTempDirectory } from "../../../tests/fixtures/temporaryDirectory.js";
 import type { HostFileReader } from "../../ports/HostFileReader.js";
 import {
+  phaseArrival,
   phaseGate,
   type PhaseGate,
 } from "../../../tests/support/lifecycleHarness.js";
@@ -567,4 +568,79 @@ it("keeps a generated deploy-only smoke task inapplicable without its measuremen
     },
   });
   expect(solve).not.toHaveBeenCalled();
+});
+
+it("cancels a queued difficulty write while an earlier write is still publishing", async () => {
+  const bundle = await bundleWith("add-eggs", "add-bread", "add-milk");
+  const publication = phaseGate();
+  const original = OwnedStagedOutput.prototype.assertReadyForPublication;
+  let publications = 0;
+  const assertReady = vi
+    .spyOn(OwnedStagedOutput.prototype, "assertReadyForPublication")
+    .mockImplementation(async function (
+      this: OwnedStagedOutput,
+      content: string,
+    ) {
+      if (++publications === 1) await publication.hold();
+      return original.call(this, content);
+    });
+  const first = measureBuildTask(
+    request(bundle, "add-eggs"),
+    counting().solver,
+  );
+  const controller = new AbortController();
+  const reason = new Error("queued measurement cancelled");
+  const solved = phaseArrival();
+  let queuedSolves = 0;
+  const queuedSolver: Solver = async () => {
+    queuedSolves += 1;
+    if (queuedSolves === 3) solved.arrive();
+    return passed;
+  };
+  let queued: ReturnType<typeof measureBuildTask> | undefined;
+  let third: ReturnType<typeof measureBuildTask> | undefined;
+  try {
+    await publication.reached(first, "first difficulty publication");
+    queued = measureBuildTask(
+      request(bundle, "add-bread"),
+      queuedSolver,
+      controller.signal,
+    );
+    await solved.reached(queued, "queued task solves");
+    await new Promise((resolve) => setImmediate(resolve));
+    controller.abort(reason);
+    const settled = await Promise.race([
+      queued.then((result) => ({ result })),
+      new Promise<"waiting">((resolve) =>
+        setImmediate(() => resolve("waiting")),
+      ),
+    ]);
+    expect(settled).not.toBe("waiting");
+    if (settled === "waiting")
+      throw new Error(
+        "queued measurement is still waiting for the earlier write",
+      );
+    expect(settled.result).toMatchObject({
+      ok: false,
+      error: { _tag: "AnalysisCancelledError", cause: reason },
+    });
+    third = measureBuildTask(request(bundle, "add-milk"), counting().solver);
+    publication.release();
+    const results = await Promise.all([first, third, queued]);
+    expect(results[0].ok).toBe(true);
+    expect(results[1].ok).toBe(true);
+    expect(results[2].ok).toBe(false);
+  } finally {
+    publication.release();
+    assertReady.mockRestore();
+    await Promise.allSettled([first, queued, third].filter(Boolean));
+  }
+  const recorded = JSON.parse(
+    await readFile(join(bundle, "difficulty.json"), "utf8"),
+  ) as { tasks: Record<string, unknown> };
+  expect(Object.keys(recorded.tasks).sort()).toEqual(["add-eggs", "add-milk"]);
+  const readme = await readFile(join(bundle, "README.md"), "utf8");
+  expect(readme).toContain("`add-eggs`");
+  expect(readme).toContain("`add-milk`");
+  expect(readme).not.toContain("`add-bread`");
 });

@@ -53,6 +53,10 @@ import {
   type ProgressReporter,
 } from "../../ports/ProgressReporter.js";
 import { errorMessage } from "../../kernel/errorMessage.js";
+import {
+  AbortedWait,
+  waitForAbortable,
+} from "../../process/AbortablePromise.js";
 
 const MEASURE = "measure_build_task";
 const DIFFICULTY_FILE = "difficulty.json";
@@ -204,17 +208,30 @@ const recording = new Map<string, Promise<unknown>>();
 
 const afterEarlierWrites = async <Value>(
   bundle: string,
+  signal: AbortSignal,
   write: () => Promise<Value>,
 ): Promise<Value> => {
   const key = resolve(bundle);
   const earlier = recording.get(key) ?? Promise.resolve();
-  const mine = earlier.then(write, write);
-  const settled = mine.catch(() => undefined);
-  recording.set(key, settled);
+  const settled = earlier.then(
+    () => undefined,
+    () => undefined,
+  );
+  let release = (): void => undefined;
+  const gate = new Promise<void>((resolveGate) => {
+    release = resolveGate;
+  });
+  const tail = settled.then(() => gate);
+  recording.set(key, tail);
+  void tail.then(() => {
+    if (recording.get(key) === tail) recording.delete(key);
+  });
   try {
-    return await mine;
+    const ready = await waitForAbortable(settled, signal);
+    if (ready instanceof AbortedWait) throw cancelledBy(MEASURE, ready);
+    return await write();
   } finally {
-    if (recording.get(key) === settled) recording.delete(key);
+    release();
   }
 };
 
@@ -226,7 +243,7 @@ const recordMeasure = (
   resources: ArtifactResourceScope,
   readHostFile: HostFileReader,
 ): Promise<Result<string, AnalysisError>> =>
-  afterEarlierWrites(bundle, async () => {
+  afterEarlierWrites(bundle, signal, async () => {
     const current = await readRecords(bundle, readHostFile, signal);
     if (!current.ok) return current;
     const tasks = { ...current.value.tasks, [task]: record };
