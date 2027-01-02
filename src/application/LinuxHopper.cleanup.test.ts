@@ -1,4 +1,5 @@
 import { writeFile } from "node:fs/promises";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 
@@ -14,6 +15,7 @@ import { OwnedFileHandle } from "../filesystem/OwnedFileHandle.js";
 import * as nativeCommands from "../process/ExecFileOutput.js";
 import { createTestTempDirectory } from "../../tests/fixtures/temporaryDirectory.js";
 import { interceptFileCloses } from "../../tests/support/interceptFileCloses.js";
+import { phaseGate } from "../../tests/support/lifecycleHarness.js";
 
 for (const boundary of ["inspection", "installation-host"] as const)
   it(`retries every retained publisher after the ${boundary} publisher close fails`, async () => {
@@ -74,3 +76,63 @@ for (const boundary of ["inspection", "installation-host"] as const)
       await retryLinuxHopperPublisherCleanup();
     }
   });
+
+it("lets a cancelled launcher inspection return while a retained publisher close is retried", async () => {
+  const directory = await createTestTempDirectory(
+    "rea-publisher-inspection-cancel-",
+  );
+  const earlierPath = join(directory, "earlier");
+  const currentPath = join(directory, "current");
+  await writeFile(earlierPath, "inert earlier fixture");
+  await writeFile(currentPath, "inert current fixture");
+  const earlier = new LinuxHopperPublisher({}, async () => undefined);
+  const held = phaseGate();
+  const attempts = new Map<OwnedFileHandle, number>();
+  const close = interceptFileCloses(async ({ owner, close }) => {
+    const count = (attempts.get(owner) ?? 0) + 1;
+    attempts.set(owner, count);
+    const isEarlier = owner === attempts.keys().next().value;
+    if (!isEarlier) return close();
+    if (count <= 3)
+      throw new Error("Fixture descriptor close remains unavailable");
+    if (count === 4) await held.hold();
+    return close();
+  });
+  const controller = new AbortController();
+  const reason = new Error("operator cancelled launcher verification");
+  try {
+    await expect(earlier.hashLauncher(earlierPath)).rejects.toMatchObject({
+      reason: "cleanup_failed",
+    });
+    const earlierOwner = [...attempts.keys()][0]!;
+    expect(attempts.get(earlierOwner)).toBe(3);
+    const inspection = inspectLinuxHopperLauncher(
+      currentPath,
+      {},
+      controller.signal,
+    );
+    await held.reached(inspection, "retained launcher descriptor close retry");
+    controller.abort(reason);
+    const outcome = await Promise.race([
+      inspection,
+      nextTurn("waiting for retained launcher cleanup").then(() => {
+        throw new Error("waiting for retained launcher cleanup");
+      }),
+    ]);
+    expect(outcome).toMatchObject({
+      ok: false,
+      error: { reason: "cancelled", cause: reason },
+    });
+    expect(earlierOwner.handle.fd).toBeGreaterThanOrEqual(0);
+    expect(attempts.get(earlierOwner)).toBe(4);
+    held.release();
+    await retryLinuxHopperPublisherCleanup();
+    expect(earlierOwner.handle.fd).toBe(-1);
+    expect(attempts.get(earlierOwner)).toBe(4);
+  } finally {
+    held.release();
+    close.mockRestore();
+    await earlier.close();
+    await retryLinuxHopperPublisherCleanup();
+  }
+});

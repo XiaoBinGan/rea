@@ -42,6 +42,7 @@ import {
 } from "./LinuxHopperPublisher.js";
 import type { LinuxHopperLauncherVerification } from "../ports/LinuxHopperLauncherVerification.js";
 import { errorMessage } from "../kernel/errorMessage.js";
+import { AbortedWait, waitForAbortable } from "../process/AbortablePromise.js";
 
 const PACKAGE_MANAGER_OUTPUT_BYTES = 64 * 1024;
 const SUPPORTED_RELEASE_ARCHITECTURE: NodeJS.Architecture = "x64";
@@ -636,7 +637,18 @@ export const inspectLinuxHopperLauncher = async (
   const publisher = systemLinuxHopperPublisher(environment);
   const result = await publisher.inspectLauncher(path, signal);
   try {
-    await closePublisherAndRetainedScopes(publisher);
+    const closed = await waitForAbortable(
+      closePublisherAndRetainedScopes(publisher),
+      signal,
+    );
+    if (closed instanceof AbortedWait)
+      return err(
+        new HopperReleaseError(
+          "cancelled",
+          "Hopper publisher verification was cancelled while its resources closed.",
+          { cause: closed.carried },
+        ),
+      );
     return result;
   } catch (cause: unknown) {
     return err(
