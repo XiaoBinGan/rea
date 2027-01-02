@@ -17,6 +17,7 @@ import { completeProviderEvidence } from "../application/ProviderOperationExecut
 import type { AnalysisInputError } from "../domain/analysisErrorCore.js";
 import { analysisInputErrorFromIssues } from "../domain/inputIssueProjection.js";
 import { javaScriptSourcePathsSchema } from "../domain/javascript/javascriptSourceSelection.js";
+import { AbortedWait, waitForAbortable } from "../process/AbortablePromise.js";
 import { parseCliJsonInput } from "./cliJsonInput.js";
 import { writeCliProgressLine } from "./cliProgress.js";
 import { ownCliProcessResource } from "./cliResources.js";
@@ -97,6 +98,27 @@ ownCliProcessResource("javascript-analysis", () =>
   processJavaScriptAnalysis.close(),
 );
 
+type CompletedProviderEvidence = ReturnType<typeof completeProviderEvidence>;
+
+const waitForFinalCleanup = async (
+  resources: ArtifactResourceScope,
+  signal?: AbortSignal,
+): Promise<boolean> => {
+  const retry = resources.retryCleanup().then(
+    () => ({ kind: "completed" as const }),
+    (cause: unknown) => ({ kind: "failed" as const, cause }),
+  );
+  const waited = await waitForAbortable(retry, signal);
+  if (waited instanceof AbortedWait) {
+    const settled = await Promise.race([retry, Promise.resolve(undefined)]);
+    if (settled === undefined) return true;
+    if (settled.kind === "failed") throw settled.cause;
+    return false;
+  }
+  if (waited.kind === "failed") throw waited.cause;
+  return false;
+};
+
 export const runCliJavaScriptApplicationAnalysis = async (
   input: unknown,
   environment: Readonly<Record<string, string | undefined>>,
@@ -132,11 +154,10 @@ export const runCliJavaScriptApplicationAnalysis = async (
   } finally {
     progress.close();
   }
-  let completedBeforeCleanup:
-    | ReturnType<typeof completeProviderEvidence>
-    | undefined;
+  let completedBeforeCleanup: CompletedProviderEvidence | undefined;
+  let cleanupPendingAfterAbort = false;
   try {
-    await resources.retryCleanup();
+    cleanupPendingAfterAbort = await waitForFinalCleanup(resources, signal);
   } catch (cause: unknown) {
     const failure = classifyProviderFailure(
       cause,
@@ -165,7 +186,7 @@ export const runCliJavaScriptApplicationAnalysis = async (
     };
   }
   const outcome =
-    host.callerLifetime === "invocation"
+    host.callerLifetime === "invocation" && !cleanupPendingAfterAbort
       ? cliOutcomeFromResult(
           await finishAnalysisCommand(
             async () => result,

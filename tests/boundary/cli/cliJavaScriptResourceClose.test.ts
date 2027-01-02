@@ -1,6 +1,7 @@
 import { createDeferred } from "../../fixtures/deferred.js";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { afterEach, expect, it, vi } from "vitest";
 
 import { ArtifactResourceScope } from "../../../src/resources/ArtifactResourceScope.js";
@@ -10,6 +11,7 @@ import {
   runCliJavaScriptApplicationAnalysis,
 } from "../../../src/cli/javascriptApplicationAnalysis.js";
 import { createTestTempDirectory } from "../../fixtures/temporaryDirectory.js";
+import { phaseGate } from "../../support/lifecycleHarness.js";
 import { ProviderCleanupError } from "../../../src/domain/providerCleanupError.js";
 
 const originalClose = ArtifactResourceScope.prototype.close;
@@ -328,6 +330,141 @@ it("preserves the pre-delivery retry and final close retry before projecting the
     await host.close();
   }
 });
+
+it.each(["continuing", "invocation"] as const)(
+  "cancels final JavaScript cleanup waiting for a retained owner (%s host)",
+  async (lifetime) => {
+    const root = await createTestTempDirectory("cli-js-cancel-retained-");
+    await writeFile(join(root, "index.js"), "export const answer = 42;\n");
+    const host = new CliJavaScriptAnalysisHost(lifetime);
+    const controller = new AbortController();
+    const gate = phaseGate();
+    const scope = host.scope();
+    const retryCleanup = scope.retryCleanup.bind(scope);
+    let retryDone: Promise<void> | undefined;
+    let releases = 0;
+    const retry = vi
+      .spyOn(scope, "retryCleanup")
+      .mockImplementationOnce(async () => {
+        scope.retain({
+          kind: "lease",
+          resource: "fixture-artifact",
+          lease: {
+            async release() {
+              releases += 1;
+              await gate.hold();
+            },
+          },
+        });
+        retryDone = retryCleanup();
+        await retryDone;
+      });
+    const pending = runCliJavaScriptApplicationAnalysis(
+      { input_path: root },
+      {},
+      controller.signal,
+      undefined,
+      host,
+    );
+    pending.catch(() => {});
+    try {
+      await gate.reached(pending, "JavaScript final cleanup retry");
+      controller.abort("stop during retained cleanup");
+      const outcome = await Promise.race([
+        pending,
+        nextTurn("waiting for JavaScript cancellation" as const),
+      ]);
+      if (typeof outcome === "string") throw new Error(outcome);
+      expect(outcome.value).toMatchObject({
+        code: "cancelled",
+        details: {
+          partial_observation: {
+            operation: "analyze_javascript_application",
+            normalized_result: { input_path: root },
+          },
+        },
+      });
+      expect(scope.hasPending).toBe(true);
+      expect(releases).toBe(1);
+    } finally {
+      gate.release();
+      await retryDone;
+      retry.mockRestore();
+      await host.close();
+    }
+    expect(scope.hasPending).toBe(false);
+  },
+);
+
+it.each(["continuing", "invocation"] as const)(
+  "keeps a retained owner when cleanup fails after JavaScript cancellation (%s host)",
+  async (lifetime) => {
+    const root = await createTestTempDirectory("cli-js-cancel-late-failure-");
+    await writeFile(join(root, "index.js"), "export const answer = 42;\n");
+    const host = new CliJavaScriptAnalysisHost(lifetime);
+    const controller = new AbortController();
+    const gate = phaseGate();
+    const scope = host.scope();
+    const retryCleanup = scope.retryCleanup.bind(scope);
+    let retryDone: Promise<void> | undefined;
+    let releases = 0;
+    const retry = vi
+      .spyOn(scope, "retryCleanup")
+      .mockImplementationOnce(async () => {
+        scope.retain({
+          kind: "lease",
+          resource: "fixture-artifact",
+          lease: {
+            async release() {
+              releases += 1;
+              if (releases === 1) await gate.hold();
+            },
+          },
+        });
+        retryDone = retryCleanup();
+        await retryDone;
+      });
+    const pending = runCliJavaScriptApplicationAnalysis(
+      { input_path: root },
+      {},
+      controller.signal,
+      undefined,
+      host,
+    );
+    pending.catch(() => {});
+    try {
+      await gate.reached(pending, "JavaScript final cleanup retry");
+      controller.abort("stop during retained cleanup");
+      const outcome = await Promise.race([
+        pending,
+        nextTurn("waiting for JavaScript cancellation" as const),
+      ]);
+      if (typeof outcome === "string") throw new Error(outcome);
+      expect(outcome.value).toMatchObject({
+        code: "cancelled",
+        details: {
+          partial_observation: {
+            operation: "analyze_javascript_application",
+            normalized_result: { input_path: root },
+          },
+        },
+      });
+      expect(scope.hasPending).toBe(true);
+      expect(releases).toBe(1);
+      gate.reject(new Error("late retained cleanup failure"));
+      await retryDone?.catch(() => {});
+      expect(scope.hasPending).toBe(true);
+      await host.close();
+      expect(scope.hasPending).toBe(false);
+      expect(releases).toBe(2);
+    } finally {
+      gate.release();
+      await retryDone?.catch(() => {});
+      retry.mockRestore();
+      await host.close();
+    }
+  },
+);
 
 it("shares one in-flight JavaScript worker shutdown between callers", async () => {
   await closeCliResources();
