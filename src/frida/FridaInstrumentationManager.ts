@@ -58,6 +58,7 @@ import { redactExplicitText } from "../domain/explicitSensitiveValues.js";
 import { errorMessage } from "../kernel/errorMessage.js";
 import { FifoQueue } from "../kernel/FifoQueue.js";
 import { sha256Hex } from "../kernel/sha256Hex.js";
+import { AbortedWait, waitForAbortable } from "../process/AbortablePromise.js";
 import {
   boundedRedactedString,
   buildCapturedObservation,
@@ -430,8 +431,11 @@ export class FridaInstrumentationManager implements FridaInstrumentationPort {
     return this.#withOperation(
       "load_frida_script",
       () =>
-        this.#withSessionLock(sessionId, () =>
-          this.#loadScript(sessionId, source, signal),
+        this.#withQueuedSessionWork(
+          sessionId,
+          "load_frida_script",
+          signal,
+          () => this.#loadScript(sessionId, source, signal),
         ),
       signal,
     );
@@ -585,12 +589,16 @@ export class FridaInstrumentationManager implements FridaInstrumentationPort {
     return this.#withOperation(
       "resume_frida_session",
       () =>
-        this.#withSessionLock(sessionId, () =>
-          isAborted(signal)
-            ? Promise.resolve(
-                err(cancelledOperation("resume_frida_session", signal)),
-              )
-            : this.#resumeSession(sessionId),
+        this.#withQueuedSessionWork(
+          sessionId,
+          "resume_frida_session",
+          signal,
+          () =>
+            isAborted(signal)
+              ? Promise.resolve(
+                  err(cancelledOperation("resume_frida_session", signal)),
+                )
+              : this.#resumeSession(sessionId),
         ),
       signal,
     );
@@ -688,12 +696,16 @@ export class FridaInstrumentationManager implements FridaInstrumentationPort {
     return this.#withOperation(
       "unload_frida_script",
       () =>
-        this.#withSessionLock(sessionId, () =>
-          isAborted(signal)
-            ? Promise.resolve(
-                err(cancelledOperation("unload_frida_script", signal)),
-              )
-            : this.#unloadScript(sessionId, scriptId),
+        this.#withQueuedSessionWork(
+          sessionId,
+          "unload_frida_script",
+          signal,
+          () =>
+            isAborted(signal)
+              ? Promise.resolve(
+                  err(cancelledOperation("unload_frida_script", signal)),
+                )
+              : this.#unloadScript(sessionId, scriptId),
         ),
       signal,
     );
@@ -1076,9 +1088,28 @@ export class FridaInstrumentationManager implements FridaInstrumentationPort {
     return pending;
   }
 
+  #withQueuedSessionWork<Value>(
+    sessionId: string,
+    name: string,
+    signal: AbortSignal | undefined,
+    operation: () => Promise<Result<Value, AnalysisError>>,
+  ): Promise<Result<Value, AnalysisError>> {
+    return this.#withSessionLock(
+      sessionId,
+      operation,
+      signal === undefined
+        ? undefined
+        : { signal, cancelled: () => err(cancelledOperation(name, signal)) },
+    );
+  }
+
   async #withSessionLock<Value>(
     sessionId: string,
     operation: () => Promise<Value>,
+    wait?: {
+      readonly signal: AbortSignal;
+      readonly cancelled: () => Value;
+    },
   ): Promise<Value> {
     const previous = this.#sessionQueues.get(sessionId) ?? Promise.resolve();
     let release: (() => void) | undefined;
@@ -1087,7 +1118,19 @@ export class FridaInstrumentationManager implements FridaInstrumentationPort {
     });
     const tail = previous.then(() => current);
     this.#sessionQueues.set(sessionId, tail);
-    await previous;
+    if (wait === undefined) {
+      await previous;
+    } else {
+      const ready = await waitForAbortable(previous, wait.signal);
+      if (ready instanceof AbortedWait || wait.signal.aborted) {
+        void previous.then(release, release);
+        void tail.then(() => {
+          if (this.#sessionQueues.get(sessionId) === tail)
+            this.#sessionQueues.delete(sessionId);
+        });
+        return wait.cancelled();
+      }
+    }
     try {
       return await operation();
     } finally {

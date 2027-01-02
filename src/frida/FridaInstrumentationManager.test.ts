@@ -1,4 +1,5 @@
 import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import {
   phaseGate,
   type PhaseGate,
@@ -16,6 +17,7 @@ import type {
 import { jsonObjectSchema } from "../domain/jsonValue.js";
 import { FridaScriptLoadCancelledError } from "../ports/frida/FridaInstrumentationPort.js";
 import {
+  AnalysisCancelledError,
   AnalysisCapabilityUnavailableError,
   AnalysisInputError,
   AnalysisTimeoutError,
@@ -2222,4 +2224,116 @@ it("evicts at exact session_bytes charge parity with Buffer.byteLength(JSON.stri
   );
   expect(totalJsonBytes).toBeLessThanOrEqual(65_536);
   expect(totalJsonBytes).toBeGreaterThan(60_000);
+});
+
+describe("Frida session queue cancellation", () => {
+  it("cancels a queued script load while an earlier load still runs", async () => {
+    const { bindings, manager, started } = await openLocalSession();
+    onTestFinished(() => manager.closeAll());
+    const id = started.value.sessionId;
+    const held = phaseGate();
+    onTestFinished(() => held.release());
+    bindings.device.session.scriptLoad = held;
+    const first = manager.loadScript(id, {
+      sourceKind: "inline",
+      source: "send('first');",
+    });
+    await held.reached(first, "provider lifecycle boundary");
+    const controller = new AbortController();
+    const reason = new Error("caller stopped waiting for the session");
+    const queued = manager.loadScript(
+      id,
+      { sourceKind: "inline", source: "send('queued');" },
+      controller.signal,
+    );
+    const following = manager.loadScript(id, {
+      sourceKind: "inline",
+      source: "send('following');",
+    });
+    const observation: { result?: Awaited<typeof queued> } = {};
+    void queued.then((result) => {
+      observation.result = result;
+    });
+    controller.abort(reason);
+    await nextTurn();
+    const observed = observation.result;
+    expect(observed).toBeDefined();
+    if (observed === undefined) throw new Error("Expected cancellation");
+    expect(observed.ok).toBe(false);
+    if (observed.ok) throw new Error("Expected cancellation");
+    expect(observed.error).toBeInstanceOf(AnalysisCancelledError);
+    expect(observed.error).toMatchObject({ operation: "load_frida_script" });
+    expect(observed.error.cause).toBe(reason);
+    expect(bindings.device.session.scripts).toHaveLength(1);
+    held.release();
+    expect((await first).ok).toBe(true);
+    expect((await following).ok).toBe(true);
+    expect(bindings.device.session.scripts).toHaveLength(2);
+  });
+
+  it("cancels queued resume, unload and load requests behind an earlier load", async () => {
+    const { bindings, manager, started } = await openLocalSession();
+    onTestFinished(() => manager.closeAll());
+    const id = started.value.sessionId;
+    const existing = await loadInline(manager, id, "send('existing');");
+    const held = phaseGate();
+    onTestFinished(() => held.release());
+    bindings.device.session.scriptLoad = held;
+    const blocking = manager.loadScript(id, {
+      sourceKind: "inline",
+      source: "send('blocking');",
+    });
+    await held.reached(blocking, "provider lifecycle boundary");
+    const resume = {
+      controller: new AbortController(),
+      reason: new Error("cancel resume"),
+    };
+    const unload = {
+      controller: new AbortController(),
+      reason: new Error("cancel unload"),
+    };
+    const load = {
+      controller: new AbortController(),
+      reason: new Error("cancel load"),
+    };
+    const queuedResume = manager.resumeSession(id, resume.controller.signal);
+    const queuedUnload = manager.unloadScript(
+      id,
+      existing.value.scriptId,
+      unload.controller.signal,
+    );
+    const queuedLoad = manager.loadScript(
+      id,
+      { sourceKind: "inline", source: "send('queued');" },
+      load.controller.signal,
+    );
+    resume.controller.abort(resume.reason);
+    unload.controller.abort(unload.reason);
+    load.controller.abort(load.reason);
+    const settled = await Promise.race([
+      Promise.all([queuedResume, queuedUnload, queuedLoad]),
+      nextTurn("queued Frida work is still waiting" as const),
+    ]);
+    expect(settled).not.toBe("queued Frida work is still waiting");
+    if (typeof settled === "string") throw new Error(settled);
+    const failure = (outcome: (typeof settled)[number]): AnalysisError => {
+      expect(outcome.ok).toBe(false);
+      if (outcome.ok) throw new Error("Expected cancellation");
+      return outcome.error;
+    };
+    for (const [error, operation, reason] of [
+      [failure(settled[0]), "resume_frida_session", resume.reason],
+      [failure(settled[1]), "unload_frida_script", unload.reason],
+      [failure(settled[2]), "load_frida_script", load.reason],
+    ] as const) {
+      expect(error).toBeInstanceOf(AnalysisCancelledError);
+      expect(error).toMatchObject({ operation, cause: reason });
+    }
+    expect(bindings.device.session.scripts).toHaveLength(2);
+    expect(bindings.device.session.scripts[0]?.unloadCalls).toBe(0);
+    held.release();
+    expect((await blocking).ok).toBe(true);
+    await loadInline(manager, id, "send('after');");
+    expect(bindings.device.session.scripts).toHaveLength(3);
+  });
 });
