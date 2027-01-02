@@ -29,6 +29,10 @@ import {
   writeWebResponse,
 } from "./nodeHttpBridge.js";
 import { listenHttpServer } from "./listenHttpServer.js";
+import {
+  AbortedWait,
+  waitForAbortable,
+} from "../../process/AbortablePromise.js";
 import { markTransportOwnerClose } from "../transportOwnerClose.js";
 import {
   StreamableHttpHostAllowlistError,
@@ -330,7 +334,7 @@ export class McpSessionSlot {
     return this.#useCurrent(request);
   }
 
-  #enqueueInitialize(request: Request): Promise<Response> {
+  async #enqueueInitialize(request: Request): Promise<Response> {
     const previous = this.#handover;
     let release = (): void => undefined;
     const gate = new Promise<void>((resolve) => {
@@ -341,7 +345,16 @@ export class McpSessionSlot {
       () => undefined,
     );
     this.#handover = settled.then(() => gate);
-    return settled.then(() => this.#openInitialize(request)).finally(release);
+    const ready = await waitForAbortable(settled, request.signal);
+    if (ready instanceof AbortedWait) {
+      void settled.then(release);
+      return this.#closed ? SHUTTING_DOWN() : REQUEST_CANCELLED();
+    }
+    try {
+      return await this.#openInitialize(request);
+    } finally {
+      release();
+    }
   }
 
   async #openInitialize(request: Request): Promise<Response> {

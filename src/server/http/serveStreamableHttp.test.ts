@@ -937,6 +937,63 @@ it("skips the drain retry for an initialize cancelled while queued", async () =>
   }
 });
 
+it("returns a queued initialize as cancelled while an earlier replacement drain is still running", async () => {
+  const server = createEchoServer(() => undefined);
+  const firstDrain = phaseGate<void, boolean>();
+  const drain = server.drainRequests.bind(server);
+  const drainRequests = vi
+    .spyOn(server, "drainRequests")
+    .mockImplementationOnce(() => firstDrain.hold())
+    .mockImplementation(drain);
+  const slot = new McpSessionSlot(server, undefined);
+  const caller = new AbortController();
+  let first: Promise<Response> | undefined;
+  let queued: Promise<Response> | undefined;
+  try {
+    const open = await slot.handle(initializeRequest());
+    await initializationResult(open);
+    first = slot.handle(initializeRequest());
+    await firstDrain.reached(first, "first replacement drain");
+
+    const request = new Request(initializeRequest(), { signal: caller.signal });
+    const probe = request.clone();
+    const body = probe.body;
+    if (body === null) throw new Error("Expected an initialize request body");
+    const classified = phaseArrival();
+    const cancelProbe = body.cancel.bind(body);
+    vi.spyOn(body, "cancel").mockImplementation((reason) => {
+      classified.arrive();
+      return cancelProbe(reason);
+    });
+    vi.spyOn(request, "clone").mockReturnValue(probe);
+    queued = slot.handle(request);
+    await classified.reached(queued, "queued replacement classification");
+    await nextTurn();
+    caller.abort(new CallerAbort("client-disconnected"));
+    const abandoned = await queued;
+    expect(abandoned.status).toBe(400);
+    await expect(abandoned.json()).resolves.toMatchObject({
+      error: { code: -32000, message: "HTTP request cancelled" },
+    });
+    expect(drainRequests).toHaveBeenCalledTimes(1);
+
+    firstDrain.release(false);
+    expect((await first).status).toBe(503);
+    const next = await slot.handle(initializeRequest());
+    expect(next.status).toBe(200);
+    await expect(initializationResult(next)).resolves.toMatchObject(
+      completedInitialization,
+    );
+    expect(drainRequests).toHaveBeenCalledTimes(2);
+  } finally {
+    caller.abort();
+    firstDrain.release(false);
+    await Promise.allSettled([first, queued]);
+    drainRequests.mockRestore();
+    await slot.close();
+  }
+});
+
 it("does not dispatch initialize after its HTTP client leaves during transport connect", async () => {
   const server = createEchoServer(() => undefined);
   const connectHold = phaseGate();
