@@ -85,7 +85,9 @@ export class DesktopRemoteTaskReaders {
   ): Promise<ReadonlyMap<string, TaskFileView>> {
     const views = new Map<string, TaskFileView>();
     const absent: string[] = [];
-    const prior = await this.release();
+    const prior = await waitForAbortable(this.release(), signal);
+    if (prior instanceof AbortedWait)
+      throw this.#cancelled(signal, views, absent);
     if (!prior.verified)
       throw this.#failure(
         prior.reason,

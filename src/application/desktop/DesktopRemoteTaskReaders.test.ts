@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import { expect, it } from "vitest";
 
 import { phaseGate } from "../../../tests/support/lifecycleHarness.js";
@@ -206,3 +207,53 @@ it.each([
     expect(owner.cleanupResources).toEqual([]);
   },
 );
+
+it("cancels a reader batch while an earlier interrupted reader is still running", async () => {
+  const running = phaseGate();
+  const reason = {
+    requested: "cancel while earlier reader cleanup is pending",
+  };
+  const calls: string[] = [];
+  const owner = new DesktopRemoteTaskReaders(async (argv) => {
+    if (argv[3] !== PYTHON_READER_CLEANUP) {
+      calls.push("reader");
+      await running.hold();
+    } else calls.push("cleanup");
+    return success;
+  });
+  const first = new AbortController();
+  const firstRead = owner
+    .read([reader], first.signal)
+    .catch((error: unknown) => error);
+  let secondRead: Promise<unknown> | undefined;
+  try {
+    await running.reached(firstRead, "remote reader started");
+    first.abort(new Error("cancelled"));
+    if (!((await firstRead) instanceof ProviderCleanupError))
+      throw new Error("expected cleanup failure");
+    expect(owner.cleanupResources).toHaveLength(2);
+    const second = new AbortController();
+    secondRead = owner
+      .read([reader], second.signal)
+      .catch((error: unknown) => error);
+    await Promise.resolve();
+    second.abort(reason);
+    const outcome = await Promise.race([
+      secondRead,
+      delay(5_000, "waiting for retained reader cleanup" as const),
+    ]);
+    if (typeof outcome === "string") throw new Error(outcome);
+    if (!(outcome instanceof AnalysisCancelledError))
+      throw new Error("expected cancellation");
+    expect(outcome.operation).toBe("check_build_task");
+    expect(outcome.cause).toBe(reason);
+    expect(calls).toEqual(["reader"]);
+    expect(owner.cleanupResources).toHaveLength(2);
+    expect(owner.hasRetryablePending()).toBe(true);
+  } finally {
+    running.release();
+    await secondRead;
+  }
+  expect(await owner.release()).toMatchObject({ verified: true });
+  expect(owner.cleanupResources).toEqual([]);
+});
