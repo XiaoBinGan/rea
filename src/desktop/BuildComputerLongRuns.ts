@@ -10,6 +10,7 @@ import {
 import type { JsonValue } from "../domain/jsonValue.js";
 import { ProviderAdapterError } from "../domain/providerAdapterError.js";
 import { ProviderCleanupError } from "../domain/providerCleanupError.js";
+import { AbortedWait, waitForAbortable } from "../process/AbortablePromise.js";
 import { AGENTENV_PROVIDER } from "./AgentEnvProviderIdentity.js";
 import type { ComputerRelease } from "../domain/desktop/computerRelease.js";
 import { answerSchema, runBuildController } from "./BuildComputerController.js";
@@ -55,7 +56,12 @@ export class BuildComputerLongRuns {
   }> {
     const { signal } = options;
     if (isAborted(signal)) throw cancelledBy(OPERATION, signal);
-    const previous = await this.release();
+    const previous = await waitForAbortable(this.release(), signal);
+    if (previous instanceof AbortedWait)
+      throw this.#cleanupFailure(
+        "The previous REA command is still stopping after the export was cancelled.",
+        cancelledBy(OPERATION, previous),
+      );
     if (!previous.verified)
       throw this.#cleanupFailure(
         previous.reason,

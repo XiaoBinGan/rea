@@ -1,8 +1,11 @@
+import { setImmediate as nextTurn } from "node:timers/promises";
+
 import { expect, it } from "vitest";
 
 import { AnalysisCancelledError } from "../domain/analysisErrorCore.js";
 import { ProviderCleanupError } from "../domain/providerCleanupError.js";
 import { BuildComputerLongRuns } from "./BuildComputerLongRuns.js";
+import { phaseGate } from "../../tests/support/lifecycleHarness.js";
 
 const RETAINED_JOB = expect.stringMatching(
   /^\.rea-build\/jobs\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u,
@@ -11,7 +14,7 @@ const STOPPED = { finished: true, exit_code: 130, stdout_bytes: 0 };
 const HELD_STDERR =
   "A process outside the supervised group still holds the command's stderr, so its output is incomplete.";
 
-type Reply = (job: string) => object;
+type Reply = (job: string) => object | Promise<object>;
 
 const supervisedRuns = (replies: {
   readonly begin?: Reply;
@@ -40,7 +43,7 @@ const supervisedRuns = (replies: {
       if (answer === undefined) throw new Error(`unexpected ${command}`);
       return {
         exit_code: 0,
-        stdout: JSON.stringify(answer(input.job)),
+        stdout: JSON.stringify(await answer(input.job)),
         stderr: "",
         timed_out: false,
         truncated: false,
@@ -328,6 +331,48 @@ it("preserves a new cancellation while retrying a previous job's cleanup", async
     1,
   );
   expect(await owner.release()).toMatchObject({ verified: true });
+});
+
+it("cancels a new run while the previous job's stop is still unconfirmed", async () => {
+  const first = new AbortController();
+  const second = new AbortController();
+  const gate = phaseGate();
+  let stops = 0;
+  const { owner, retained, commands } = supervisedRuns({
+    poll: cancels(first),
+    cancel: async () => {
+      stops += 1;
+      if (stops === 1) return { pending: true };
+      await gate.hold();
+      return STOPPED;
+    },
+  });
+  const firstFailure = await retained(first.signal);
+  expect(firstFailure.cleanupIncomplete).toBe(true);
+  expect(owner.cleanupResources).toEqual([RETAINED_JOB]);
+  const waiting = retained(second.signal);
+  await gate.reached(waiting, "retained REA command cleanup");
+  const reason = new Error(
+    "cancelled while the retained REA command was still stopping",
+  );
+  second.abort(reason);
+  const settled = await Promise.race([
+    waiting,
+    nextTurn("waiting for the retained REA command cleanup" as const),
+  ]);
+  if (typeof settled === "string") throw new Error(settled);
+  expect(settled.cleanupPrimary).toBeInstanceOf(AnalysisCancelledError);
+  expect(settled.cleanupPrimary?.cause).toBe(reason);
+  expect(settled.cleanupResources).toEqual([RETAINED_JOB]);
+  expect(settled.cleanupIncomplete).toBe(true);
+  expect(commands().filter((command) => command === "run-begin")).toHaveLength(
+    1,
+  );
+  expect(owner.cleanupResources).toEqual([RETAINED_JOB]);
+  gate.release();
+  expect(await owner.release()).toMatchObject({ verified: true });
+  expect(settled.cleanupIncomplete).toBe(false);
+  expect(firstFailure.cleanupIncomplete).toBe(false);
 });
 
 it("keeps a failure naming several jobs incomplete until each job stops", async () => {
