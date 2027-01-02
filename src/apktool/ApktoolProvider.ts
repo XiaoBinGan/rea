@@ -58,6 +58,7 @@ import { projectApktoolStringTables } from "./ApktoolStringTables.js";
 import {
   AnalysisProtocolError,
   cancelledBy,
+  carriedReason,
   isAborted,
   OwnerCancellation,
   unsupportedTarget,
@@ -353,8 +354,15 @@ export class ApktoolProvider {
       this.#commands
         .run(
           () =>
-            this.#artifacts.run(() =>
-              this.#inspectAvailability(operationSignal),
+            this.#artifacts.run(
+              () => this.#inspectAvailability(operationSignal),
+              operationSignal,
+              (reason) => {
+                throw cancelledBy(
+                  "inspect_apktool_client",
+                  carriedReason(reason),
+                );
+              },
             ),
           "inspect_apktool_client",
         )
@@ -424,7 +432,14 @@ export class ApktoolProvider {
     return this.#track(
       this.#commands
         .run(
-          () => this.#artifacts.run(() => this.#execute(request, signal)),
+          () =>
+            this.#artifacts.run(
+              () => this.#execute(request, signal),
+              signal,
+              (reason) => {
+                throw cancelledBy(request.operation, carriedReason(reason));
+              },
+            ),
           request.operation,
         )
         .catch((cause: unknown) =>

@@ -12,6 +12,7 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { describe, expect, onTestFinished, test, vi } from "vitest";
 
 import { closedAfterTest } from "../../tests/support/closedAfterTest.js";
@@ -24,6 +25,7 @@ import {
 import { ApktoolWorkspace } from "./ApktoolWorkspace.js";
 import { createApktoolResourceAnalysisService } from "../application/ProviderOperationServices.js";
 import { ConfigurationError } from "../domain/configurationErrors.js";
+import { AnalysisCancelledError } from "../domain/analysisErrorCore.js";
 import { projectAnalysisError } from "../domain/analysisErrorProjection.js";
 import {
   apktoolRequestSchema,
@@ -1410,6 +1412,58 @@ it("retains failed workspace cleanup and retries it on close", async () => {
   if (!result.ok) expect(result.error.cleanup?.resources).toContain(owned);
   await provider.close();
   expect(attempts).toBe(2);
+});
+
+it("cancels a request waiting for a retained workspace cleanup retry", async () => {
+  const { command, root } = await writeApktoolStub(decodeStub());
+  const apk = await apkFixture(root);
+  const gate = phaseGate();
+  let denied = true;
+  let removals = 0;
+  const provider = new ApktoolProvider({
+    environment: { REA_APKTOOL_COMMAND: command },
+    removeWorkspace: async (path) => {
+      removals += 1;
+      if (denied) throw new Error("authored removal denial");
+      if (removals === 2) await gate.hold();
+      await rm(path, { recursive: true, force: true });
+    },
+  });
+  const first = await provider.execute({
+    operation: "decode_android_resources",
+    input: { path: apk.path, include_strings: true },
+  });
+  if (first.ok) throw new Error("Expected cleanup failure");
+  expect(first.error.cleanupIncomplete).toBe(true);
+  expect(removals).toBe(1);
+  denied = false;
+  const controller = new AbortController();
+  const reason = new Error(
+    "cancel while retained APK workspace cleanup retries",
+  );
+  const second = provider.execute(
+    { operation: "inspect_apktool_client", input: {} },
+    { signal: controller.signal },
+  );
+  try {
+    await gate.reached(second, "retained APK workspace cleanup");
+    controller.abort(reason);
+    const outcome = await Promise.race([
+      second,
+      nextTurn("waiting for retained APK workspace cleanup" as const),
+    ]);
+    if (typeof outcome === "string") throw new Error(outcome);
+    if (outcome.ok) throw new Error("Expected the waiting request to stop");
+    expect(outcome.error).toBeInstanceOf(AnalysisCancelledError);
+    expect(outcome.error).toMatchObject({
+      operation: "inspect_apktool_client",
+      cause: reason,
+    });
+  } finally {
+    gate.release();
+    await second;
+    await provider.close();
+  }
 });
 
 it("accepts a BCP47 resource qualifier through the public request schema", async () => {
