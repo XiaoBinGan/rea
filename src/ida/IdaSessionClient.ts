@@ -1,3 +1,4 @@
+import { addAbortListener } from "node:events";
 import type { AppConfig } from "../config/types.js";
 import { z } from "zod";
 import { AbortedWait, waitForAbortable } from "../process/AbortablePromise.js";
@@ -349,9 +350,41 @@ export class IdaSessionClient implements AnalysisClient {
     parameters: Readonly<Record<string, JsonValue>>,
     options?: ExecutionOptions,
   ) {
-    return this.#operations.run(() =>
-      this.#execute(operation, parameters, options),
-    );
+    const signal = options?.signal;
+    if (signal === undefined)
+      return this.#operations.run(() =>
+        this.#execute(operation, parameters, options),
+      );
+    const started = { value: false };
+    const queued = this.#operations.run(() => {
+      started.value = true;
+      if (isAborted(signal))
+        return Promise.resolve(
+          err(cancelledBy(operation, carriedReason(signal.reason))),
+        );
+      return this.#execute(operation, parameters, options);
+    });
+    if (isAborted(signal) && !started.value)
+      return Promise.resolve(
+        err(cancelledBy(operation, carriedReason(signal.reason))),
+      );
+    return new Promise<Awaited<typeof queued>>((resolve, reject) => {
+      const onAbort = () => {
+        if (!started.value)
+          resolve(err(cancelledBy(operation, carriedReason(signal.reason))));
+      };
+      const subscription = addAbortListener(signal, onAbort);
+      queued.then(
+        (result) => {
+          subscription[Symbol.dispose]();
+          resolve(result);
+        },
+        (cause: unknown) => {
+          subscription[Symbol.dispose]();
+          reject(cause);
+        },
+      );
+    });
   }
 
   async executeIfReady(

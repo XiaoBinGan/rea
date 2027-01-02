@@ -583,6 +583,64 @@ describe("attached IDA readiness and queued cancellation", () => {
   });
 });
 
+describe("IDA direct execute queue cancellation", () => {
+  it("returns a queued execute cancellation while an earlier operation still runs", async () => {
+    const { producer, client } = await fixture("attached");
+    await client.execute("health", {});
+    const entered = createDeferred<void>();
+    const hold = createDeferred<void>();
+    const original = producer.beforeCall;
+    producer.beforeCall = async (name, args) => {
+      await original?.(name, args);
+      if (name === "list_funcs") {
+        entered.resolve();
+        await hold.promise;
+      }
+    };
+    const active = client.execute("list_procedures", {});
+    let queuedWork: ReturnType<typeof client.execute> | undefined;
+    try {
+      await entered.promise;
+      const controller = new AbortController();
+      const reason = { caller: "stop waiting behind IDA list_funcs" };
+      const callsBeforeAbort = producer.calls.length;
+      queuedWork = client.execute(
+        "list_strings",
+        {},
+        { signal: controller.signal },
+      );
+      let settled = false;
+      void queuedWork.finally(() => {
+        settled = true;
+      });
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(settled).toBe(false);
+      controller.abort(reason);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(settled).toBe(true);
+      const queuedResult = await queuedWork;
+      expect(queuedResult.ok).toBe(false);
+      if (queuedResult.ok) throw new Error("Expected queued cancellation");
+      expect(queuedResult.error).toBeInstanceOf(AnalysisCancelledError);
+      expect(queuedResult.error).toMatchObject({ operation: "list_strings" });
+      expect(queuedResult.error.cause).toBe(reason);
+      expect(producer.calls).toHaveLength(callsBeforeAbort);
+    } finally {
+      hold.resolve();
+      await active;
+      await queuedWork;
+    }
+    expect(
+      producer.calls.filter(({ name }) => name === "list_strings"),
+    ).toHaveLength(0);
+    expect(
+      (await client.execute("list_strings", {})).ok,
+      "the earlier operation left the queue usable",
+    ).toBe(true);
+    await expectCleanClose(producer, client);
+  });
+});
+
 describe("attached IDA input identity and validation", () => {
   it("accepts a normalized spelling of the bound document path", async () => {
     const { target, producer, client } = await fixture();
