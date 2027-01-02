@@ -55,7 +55,6 @@ import { failedConfigurationMessage } from "./SetupClients.js";
 import {
   setupInstallFailure,
   setupInstallerDiagnostic,
-  type SetupHopperInstallResult,
 } from "./SetupInstallFailure.js";
 import {
   explicitSetupRegistrationEnvironment,
@@ -73,6 +72,16 @@ import { analysisProviderSelectorSchema } from "../domain/providerSelection.js";
 import { systemDesktopBuildSetupHost } from "../desktop/DesktopBuildSetupHost.js";
 import { clientEnvironment } from "./SetupPlan.js";
 import { errorMessage } from "../kernel/errorMessage.js";
+import { cancelledBy, carriedReason } from "../domain/analysisErrorCore.js";
+
+const runSetupOperation = <Value>(
+  resources: ArtifactResourceScope,
+  signal: AbortSignal | undefined,
+  operation: () => Promise<Value>,
+): Promise<Value> =>
+  resources.run(operation, signal, (reason) => {
+    throw cancelledBy("setup", carriedReason(reason));
+  });
 
 /**
  * The launcher setup registers, and why it must not be registered when it
@@ -264,7 +273,7 @@ export const systemSetupHost = (
       };
     },
     installHopper: (replaceExisting, signal) =>
-      resources.run<SetupHopperInstallResult>(async () => {
+      runSetupOperation(resources, signal, async () => {
         const publisher = platform === "linux" ? publisherCleanup : macCleanup;
         const cancellation = signal === undefined ? {} : { signal };
         cleanup.admit(publisher);
